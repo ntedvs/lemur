@@ -2,7 +2,7 @@ import { query, type EffortLevel, type SDKMessage, type SDKUserMessage } from "@
 import systemPrompt from "./system.md" with { type: "text" };
 import { server, toolNames } from "./tools";
 
-export function startAgent() {
+export function startAgent(resume?: string) {
   const pending: SDKUserMessage[] = [];
   let wake: (() => void) | null = null;
 
@@ -22,7 +22,7 @@ export function startAgent() {
       model: "opus",
       // "summarized" streams thinking text; the default may omit it.
       thinking: { type: "adaptive", display: "summarized" },
-      ...(process.env.LEMUR_EFFORT && { effort: process.env.LEMUR_EFFORT as EffortLevel }),
+      effort: (process.env.LEMUR_EFFORT || "medium") as EffortLevel,
       systemPrompt,
       tools: [],
       allowedTools: toolNames,
@@ -32,6 +32,7 @@ export function startAgent() {
       includePartialMessages: true,
       settingSources: [],
       env,
+      ...(resume && { resume }),
     },
   });
 
@@ -43,5 +44,14 @@ export function startAgent() {
       wake = null;
     },
     close: () => q.close(),
+    // Stop the current turn; the SDK still ends it with a result message.
+    interrupt: () => q.interrupt(),
+    // Current context window usage (percentage) and model, from the last response's usage.
+    context: () => q.getContextUsage({ detail: "summary" }),
+    // Percentage of the claude.ai five-hour usage window used, or undefined when not available.
+    fiveHourUsage: async () => {
+      const u = await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
+      return u.rate_limits?.five_hour?.utilization ?? undefined;
+    },
   };
 }

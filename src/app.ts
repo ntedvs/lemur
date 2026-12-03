@@ -1,0 +1,212 @@
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { startAgent } from "./agent";
+import { displayName } from "./tools";
+import { createTui } from "./tui";
+import { createMarkdown } from "./markdown";
+import { loadLast, loadState, RELOAD_CODE, saveLast, saveState, type Ev } from "./reload";
+
+const md = createMarkdown();
+
+// A /reload restores its own state; otherwise `-c` continues the latest session in this directory.
+const cont = process.argv.slice(2).some((a) => a === "-c" || a === "--continue");
+const prev = (await loadState()) ?? (cont ? await loadLast() : undefined);
+let sessionId = prev?.sessionId;
+const agent = startAgent(sessionId);
+
+// Everything rendered so far, as plain data, so /reload can redraw it with the new code.
+const log: Ev[] = [];
+
+function record(ev: Ev) {
+  const last = log.at(-1);
+  // Merge consecutive deltas to keep the log (and replay) small.
+  if ((ev.k === "text" || ev.k === "thinking") && last?.k === ev.k) last.text += ev.text;
+  else log.push(ev.k === "text" || ev.k === "thinking" ? { ...ev } : ev);
+}
+
+async function reload() {
+  tui.stop();
+  await saveState({ sessionId, log });
+  agent.close();
+  process.exit(RELOAD_CODE);
+}
+
+// Background colors (256-color palette) for user messages and tool calls.
+const USER_BG = 17; // dark blue
+const TOOL_BG = 22; // dark green
+
+// True when the last thing printed already ends in a blank line (or nothing is above),
+// so back-to-back blocks share one separator instead of stacking two.
+let gap = true;
+
+// A tinted block with a padding row above and below, set off by blank (untinted) lines.
+function block(text: string, color: number) {
+  tui.line(`${gap ? "" : "\n"}${tui.tint(`\n${text}\n`, color)}\n`);
+  gap = true;
+}
+
+const tui = createTui(
+  (text) => {
+    if (text === "/reload") return void reload();
+    emit({ k: "user", text });
+    tui.setWorking(true);
+    agent.send(text);
+  },
+  async () => {
+    tui.stop();
+    await saveLast({ sessionId, log });
+    agent.close();
+    process.exit(0);
+  },
+  () => {
+    if (interrupted) return;
+    interrupted = true;
+    agent.interrupt().catch(() => { interrupted = false; });
+  },
+);
+
+// Set while an Escape-requested stop is in flight, so its result shows as "interrupted".
+let interrupted = false;
+
+function summarize(input: Record<string, unknown>) {
+  const v = input.command ?? input.path ?? "";
+  const s = String(v).split("\n")[0]!;
+  return s.length > 80 ? s.slice(0, 77) + "..." : s;
+}
+
+const streamed = new Set<string>();
+let heldNewlines = "";
+
+function render(ev: Ev) {
+  switch (ev.k) {
+    case "user":
+      block(ev.text, USER_BG);
+      break;
+    case "msg":
+      streamed.add(ev.id);
+      break;
+    case "start":
+      if (ev.block === "text") {
+        md.reset();
+        // Set text off from preceding thinking with one blank line.
+        if (!gap) tui.print("\n");
+      }
+      break;
+    case "text":
+      tui.print(ev.text, md);
+      gap = false;
+      break;
+    // Thinking blocks end in "\n\n"; hold back trailing newlines so they're only
+    // printed if more thinking follows, leaving spacing to whatever comes next.
+    // Dim each line separately so partial-line redraws keep their styling.
+    case "thinking": {
+      let t = heldNewlines + ev.text;
+      heldNewlines = t.match(/\n*$/)![0];
+      t = t.slice(0, t.length - heldNewlines.length);
+      if (t) {
+        tui.print(t.split("\n").map((l) => (l ? tui.dim(l) : l)).join("\n"));
+        gap = false;
+      }
+      break;
+    }
+    case "stop":
+      heldNewlines = "";
+      tui.endLine();
+      break;
+    case "final":
+      for (const c of ev.content) {
+        if ("text" in c && !streamed.has(ev.id)) {
+          tui.line(c.text);
+          gap = false;
+        }
+        if ("tool" in c) block(tui.dim(`${displayName(c.tool)} ${summarize(c.input)}`), TOOL_BG);
+      }
+      break;
+    case "error":
+      tui.line(`error: ${ev.subtype}`);
+      gap = false;
+      break;
+  }
+}
+
+function emit(ev: Ev) {
+  render(ev);
+  record(ev);
+}
+
+// Turn an SDK message into the render events we care about.
+function events(msg: SDKMessage): Ev[] {
+  if (msg.type === "stream_event") {
+    const e = msg.event;
+    if (e.type === "message_start") return [{ k: "msg", id: e.message.id }];
+    if (e.type === "content_block_start") return [{ k: "start", block: e.content_block.type }];
+    if (e.type === "content_block_delta" && e.delta.type === "text_delta") return [{ k: "text", text: e.delta.text }];
+    if (e.type === "content_block_delta" && e.delta.type === "thinking_delta")
+      return [{ k: "thinking", text: e.delta.thinking }];
+    if (e.type === "content_block_stop") return [{ k: "stop" }];
+  } else if (msg.type === "assistant") {
+    type Part = Extract<Ev, { k: "final" }>["content"][number];
+    const content = msg.message.content.flatMap((c): Part[] =>
+      c.type === "text" ? [{ text: c.text }]
+      : c.type === "tool_use" ? [{ tool: c.name, input: c.input as Record<string, unknown> }]
+      : [],
+    );
+    return [{ k: "final", id: msg.message.id, content }];
+  } else if (msg.type === "result" && msg.subtype !== "success") return [{ k: "error", subtype: msg.subtype }];
+  return [];
+}
+
+for (const ev of prev?.log ?? []) emit(ev);
+
+// Status line under the input box: model • effort • context % • five-hour usage %.
+const stat: { model?: string; effort?: string | null; context?: number; usage?: number } = {
+  effort: process.env.LEMUR_EFFORT || "medium",
+};
+
+// "claude-opus-5-5[1m]" / "claude-opus-5-5-20261101" -> "Opus 5.5"
+function modelName(id: string) {
+  const parts = id.replace(/\[.*\]$/, "").replace(/^claude-/, "").split("-").filter((p) => !/^\d{8}$/.test(p));
+  const name = parts.filter((p) => !/^\d+$/.test(p)).map((p) => p[0]!.toUpperCase() + p.slice(1)).join(" ");
+  const version = parts.filter((p) => /^\d+$/.test(p)).join(".");
+  return [name, version].filter(Boolean).join(" ");
+}
+
+function showStatus() {
+  const parts = [
+    stat.model && modelName(stat.model),
+    stat.effort ? stat.effort[0]!.toUpperCase() + stat.effort.slice(1) : "Default effort",
+    stat.context !== undefined && `Context ${Math.round(stat.context)}%`,
+    stat.usage !== undefined && `Usage ${Math.round(stat.usage)}%`,
+  ].filter(Boolean);
+  tui.setStatus(parts.join(" • "));
+}
+
+// Ask the agent for fresh context and usage numbers; either may be unavailable.
+async function refreshStatus() {
+  const [ctx, usage] = await Promise.allSettled([agent.context(), agent.fiveHourUsage()]);
+  if (ctx.status === "fulfilled") {
+    stat.context = ctx.value.percentage;
+    stat.model ??= ctx.value.model;
+  }
+  if (usage.status === "fulfilled") stat.usage = usage.value;
+  showStatus();
+}
+
+showStatus();
+void refreshStatus();
+
+for await (const msg of agent.messages) {
+  if ("session_id" in msg && msg.session_id) sessionId = msg.session_id;
+  if (msg.type === "system" && msg.subtype === "init") {
+    stat.model = msg.model;
+    if (msg.effort !== undefined) stat.effort = msg.effort;
+    showStatus();
+  }
+  for (const ev of events(msg)) emit(ev.k === "error" && interrupted ? { k: "error", subtype: "interrupted" } : ev);
+  // Checkpoint after each turn so `-c` works even if lemur is killed.
+  if (msg.type === "result") {
+    tui.setWorking(false);
+    interrupted = false;
+    void refreshStatus();
+  }
+  if (msg.type === "result") await saveLast({ sessionId, log });
+}

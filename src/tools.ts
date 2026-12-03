@@ -32,16 +32,22 @@ const read = tool(
   },
 );
 
+const edit = z.object({
+  old_text: z.string().describe("Exact text to replace. Must appear exactly once."),
+  new_text: z.string().describe("Replacement text"),
+});
+
 const write = tool(
   "write",
-  "Write to a file. If the file is missing or empty, pass `content` to create it. If the file has content, pass `old_text` and `new_text` to replace an exact, unique span of text.",
+  "Write to a file. If the file is missing or empty, pass `content` to create it. If the file has content, pass `old_text` and `new_text` to replace an exact, unique span of text, or pass `edits` to make several replacements at once. Edits apply in order, each to the result of the previous one, and the file is only written if all of them succeed. Use this for every file change instead of editing through bash.",
   {
     path: z.string().describe("File path, absolute or relative to the working directory"),
     content: z.string().optional().describe("Full content for a new or empty file"),
     old_text: z.string().optional().describe("Exact text to replace. Must appear exactly once."),
     new_text: z.string().optional().describe("Replacement text"),
+    edits: z.array(edit).optional().describe("Several replacements to apply in order, all or nothing"),
   },
-  async ({ path, content, old_text, new_text }) => {
+  async ({ path, content, old_text, new_text, edits }) => {
     const file = Bun.file(resolve(path));
     const existing = (await file.exists()) ? await file.text() : "";
 
@@ -51,23 +57,30 @@ const write = tool(
       return text(`Wrote ${path}`);
     }
 
-    if (old_text === undefined || new_text === undefined)
-      return text("File has content. Pass `old_text` and `new_text` to edit it.", true);
-    if (old_text === "") return text("`old_text` must not be empty.", true);
+    const all = [...(old_text !== undefined || new_text !== undefined ? [{ old_text, new_text }] : []), ...(edits ?? [])];
+    if (!all.length) return text("File has content. Pass `old_text` and `new_text`, or `edits`, to edit it.", true);
 
-    const first = existing.indexOf(old_text);
-    if (first === -1) return text("`old_text` not found in file.", true);
-    if (existing.indexOf(old_text, first + 1) !== -1)
-      return text("`old_text` appears more than once. Include more surrounding text.", true);
+    let result = existing;
+    for (const [i, e] of all.entries()) {
+      const which = all.length > 1 ? `Edit ${i + 1}: ` : "";
+      if (e.old_text === undefined || e.new_text === undefined)
+        return text(`${which}pass both \`old_text\` and \`new_text\`.`, true);
+      if (e.old_text === "") return text(`${which}\`old_text\` must not be empty.`, true);
+      const first = result.indexOf(e.old_text);
+      if (first === -1) return text(`${which}\`old_text\` not found in file. Nothing was written.`, true);
+      if (result.indexOf(e.old_text, first + 1) !== -1)
+        return text(`${which}\`old_text\` appears more than once. Include more surrounding text. Nothing was written.`, true);
+      result = result.slice(0, first) + e.new_text + result.slice(first + e.old_text.length);
+    }
 
-    await Bun.write(file, existing.slice(0, first) + new_text + existing.slice(first + old_text.length));
-    return text(`Edited ${path}`);
+    await Bun.write(file, result);
+    return text(all.length > 1 ? `Edited ${path} (${all.length} edits)` : `Edited ${path}`);
   },
 );
 
 const bash = tool(
   "bash",
-  "Run a bash command in the working directory. Returns combined stdout and stderr plus the exit code.",
+  "Run a bash command in the working directory. Returns combined stdout and stderr plus the exit code. Don't use it to edit files (sed -i, heredocs, scripts that write files); use write.",
   { command: z.string() },
   async ({ command }) => {
     const proc = Bun.spawn(["bash", "-c", command], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
