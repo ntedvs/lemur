@@ -1,18 +1,18 @@
 {
   "name": "lemur",
-  "type": "module",
   "private": true,
   "bin": {
     "lemur": "src/main.ts"
   },
+  "type": "module",
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.335",
+    "zod": "4.6.7"
+  },
   "devDependencies": {
-    "@types/bun": "latest"
+    "@types/bun": "1.4.5"
   },
   "peerDependencies": {
-    "typescript": "^7"
-  },
-  "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.335",
-    "zod": "^4.6.7"
+    "typescript": "7"
   }
 }

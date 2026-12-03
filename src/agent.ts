@@ -1,20 +1,25 @@
-import { query, type EffortLevel, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import systemPrompt from "./system.md" with { type: "text" };
-import { server, toolNames } from "./tools";
+import {
+  query,
+  type EffortLevel,
+  type SDKMessage,
+  type SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk"
+import systemPrompt from "./system.md" with { type: "text" }
+import { server, toolNames } from "./tools"
 
 export function startAgent(resume?: string) {
-  const pending: SDKUserMessage[] = [];
-  let wake: (() => void) | null = null;
+  const pending: SDKUserMessage[] = []
+  let wake: (() => void) | null = null
 
   async function* input(): AsyncGenerator<SDKUserMessage> {
     while (true) {
-      while (pending.length) yield pending.shift()!;
-      await new Promise<void>((r) => (wake = r));
+      while (pending.length) yield pending.shift()!
+      await new Promise<void>((r) => (wake = r))
     }
   }
 
-  const env = { ...process.env };
-  delete env.ANTHROPIC_API_KEY;
+  const env = { ...process.env }
+  delete env.ANTHROPIC_API_KEY
 
   const q = query({
     prompt: input(),
@@ -34,14 +39,18 @@ export function startAgent(resume?: string) {
       env,
       ...(resume && { resume }),
     },
-  });
+  })
 
   return {
     messages: q as AsyncIterable<SDKMessage>,
     send(text: string) {
-      pending.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null });
-      wake?.();
-      wake = null;
+      pending.push({
+        type: "user",
+        message: { role: "user", content: text },
+        parent_tool_use_id: null,
+      })
+      wake?.()
+      wake = null
     },
     close: () => q.close(),
     // Stop the current turn; the SDK still ends it with a result message.
@@ -50,8 +59,10 @@ export function startAgent(resume?: string) {
     context: () => q.getContextUsage({ detail: "summary" }),
     // Percentage of the claude.ai five-hour usage window used, or undefined when not available.
     fiveHourUsage: async () => {
-      const u = await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
-      return u.rate_limits?.five_hour?.utilization ?? undefined;
+      const u = await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
+        skipBehaviors: true,
+      })
+      return u.rate_limits?.five_hour?.utilization ?? undefined
     },
-  };
+  }
 }
