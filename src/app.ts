@@ -33,6 +33,7 @@ async function reload() {
 // Background colors (256-color palette) for user messages and tool calls.
 const USER_BG = 17; // dark blue
 const TOOL_BG = 22; // dark green
+const INTERRUPT_BG = 52; // dark red
 
 // True when the last thing printed already ends in a blank line (or nothing is above),
 // so back-to-back blocks share one separator instead of stacking two.
@@ -54,6 +55,8 @@ const tui = createTui(
   async () => {
     tui.stop();
     await saveLast({ sessionId, log });
+    // Full-screen mode took the transcript with it; point at how to get it back.
+    if (sessionId) console.log("Session saved. Resume with: lemur -c");
     agent.close();
     process.exit(0);
   },
@@ -122,6 +125,10 @@ function render(ev: Ev) {
       }
       break;
     case "error":
+      if (ev.subtype === "interrupted") {
+        block("Interrupted", INTERRUPT_BG);
+        break;
+      }
       tui.line(`error: ${ev.subtype}`);
       gap = false;
       break;

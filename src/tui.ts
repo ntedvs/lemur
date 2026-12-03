@@ -15,9 +15,6 @@ const tint = (s: string, color = 236) => {
 const out = process.stdout;
 const width = () => out.columns || 80;
 
-function rows(text: string) {
-  return text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(Bun.stringWidth(l) / width())), 0);
-}
 
 // Word-wrap one line (may contain ANSI codes) to the terminal width, breaking at spaces
 // when possible. Wraps one column early so the cursor never sits in the terminal's
@@ -67,9 +64,19 @@ function wrapRows(line: string) {
 
 const rowWidth = (r: Tok[]) => Bun.stringWidth(r.map((x) => x.t).join(""));
 
-// Wrapped rows end with ESC[K so background tints fill them.
-function wrap(line: string) {
-  return wrapRows(line).rows.map((r) => r.map((x) => x.t).join("")).join(`${ESC}K\n`);
+// Screen rows of one line, each drawable on its own: a row starts by re-applying the styles
+// still active from the rows before it, and ends with ESC[K while a style is active so
+// background tints fill the row.
+function screenRows(line: string): string[] {
+  let carry = "";
+  return wrapRows(line).rows.map((r) => {
+    let s = carry;
+    for (const x of r) {
+      s += x.t;
+      if (x.i < 0 && /^\x1b\[[0-9;]*m$/.test(x.t)) carry = /^\x1b\[0?m$/.test(x.t) ? "" : carry + x.t;
+    }
+    return carry ? s + `${ESC}K` : s;
+  });
 }
 
 // Screen [row, col] of char index `ci` within the wrapped line (ci may be the line length).
@@ -88,13 +95,10 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
   let input = "";
   // Cursor position in `input`, in code points.
   let cursor = 0;
-  // How many rows above the bottom of the live region the terminal cursor sits.
-  let cursorUp = 0;
   let partial = "";
   // Formatter for the current line; partial stays raw and is rendered on each draw.
   let fmt: Markdown | undefined;
   const shown = () => (fmt ? fmt.peek(partial) : partial);
-  let liveRows = 0;
   let working = false;
   // Status text shown under the input box (model, effort, context, usage).
   let status = "";
@@ -102,98 +106,92 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
   // Starts true so nothing begins with a blank line.
   let lastBlank = true;
 
-  // Rule and status line under the input.
-  function footer() {
-    return [dim("─".repeat(width())), dim(wrap(status))];
-  }
+  // Finished output lines (styled, not wrapped), each with its screen rows cached for `rowsWidth`.
+  const history: { text: string; rows?: string[] }[] = [];
+  let rowsWidth = width();
+  // First output row on screen while scrolled up; null follows the newest output.
+  let top: number | null = null;
+  // The `top` that shows the newest output, as of the last frame.
+  let maxTop = 0;
+  // The rows on screen, so each frame only rewrites rows that changed.
+  let prevFrame: string[] = [];
 
-  function boxLines() {
+  // Rows above the input: a blank line (unless the output already ends with one) and the rule.
+  const preRows = () => (partial || !lastBlank ? 2 : 1);
+
+  // The input box as screen rows: blank line, rule (with label), input, rule, status.
+  function boxRows() {
     const label = working ? "── Working " : "";
-    // Blank line above the rule, unless the text above already ends with one.
-    const lines = partial || !lastBlank ? [""] : [];
-    lines.push(dim(label + "─".repeat(Math.max(0, width() - label.length))));
-    lines.push(...input.split("\n").map(wrap));
-    lines.push(...footer());
+    const lines = preRows() === 2 ? [""] : [];
+    lines.push(dim(label + "─".repeat(Math.max(0, width() - Bun.stringWidth(label)))));
+    for (const l of input.split("\n")) lines.push(...screenRows(l));
+    lines.push(dim("─".repeat(width())), ...screenRows(dim(status)));
     return lines;
   }
 
-  function clear() {
-    const up = liveRows - 1 - cursorUp;
-    if (up > 0) put(`${ESC}${up}A`);
-    cursorUp = 0;
-    put(`\r${ESC}J`);
+  // All output as screen rows: finished lines, then the in-progress one.
+  function outputRows() {
+    if (width() !== rowsWidth) {
+      rowsWidth = width();
+      for (const h of history) h.rows = undefined;
+    }
+    const all: string[] = [];
+    for (const h of history) for (const r of (h.rows ??= screenRows(h.text))) all.push(r);
+    if (partial) all.push(...screenRows(shown()));
+    return all;
   }
 
-  // Blank rows between the in-progress line and the box, keeping the box at the bottom of the screen.
-  let pad = 0;
-  // Rows of padding the box grew into; it gives exactly these back when it shrinks,
-  // so shrinking never opens a gap that wasn't there before it grew.
-  let borrowed = 0;
-  let boxRows = 0;
-
-  // `choosePad` gets the new in-progress-line and box heights and returns the padding.
-  function draw(choosePad: (outRows: number, boxRows: number) => number) {
-    // The in-progress line goes above the padding, where it will stay once finished.
-    const box = boxLines();
-    const p = wrap(shown());
-    const outRows = partial ? rows(p) : 0;
-    const bRows = box.reduce((n, l) => n + rows(l), 0);
-    pad = choosePad(outRows, bRows);
-    if (pad === 0) borrowed = 0;
-    boxRows = bRows;
-    liveRows = outRows + bRows + pad;
-    put((partial ? p + "\n" : "") + "\n".repeat(pad) + box.join("\n"));
-    placeCursor(box);
+  // Draw the screen: output on top, sitting right above the input box at the bottom.
+  // Only changed rows are rewritten, in one write wrapped in synchronized output
+  // (ESC[?2026h/l) so the terminal never shows a half-drawn frame.
+  function render() {
+    const H = out.rows || 24;
+    const box = boxRows();
+    const [cr, cc] = cursorPos();
+    // A box taller than the screen shows its bottom, or as far up as keeps the cursor visible.
+    const boxStart = box.length > H ? Math.min(box.length - H, cr) : 0;
+    const boxHeight = Math.min(box.length, H);
+    const all = outputRows();
+    const area = H - boxHeight;
+    maxTop = Math.max(0, all.length - area);
+    // Scrolling back down to the newest output resumes following it.
+    if (top !== null && top >= maxTop) top = null;
+    const start = top ?? maxTop;
+    const view = all.slice(start, start + area);
+    const frame = [...Array<string>(area - view.length).fill(""), ...view, ...box.slice(boxStart, boxStart + boxHeight)];
+    let s = "";
+    if (frame.length !== prevFrame.length) {
+      s += `${ESC}0m${ESC}2J`;
+      prevFrame = [];
+    }
+    for (let r = 0; r < frame.length; r++)
+      if (frame[r] !== prevFrame[r]) s += `${ESC}${r + 1};1H${ESC}0m${ESC}2K${frame[r]}${ESC}0m`;
+    s += `${ESC}${area + cr - boxStart + 1};${cc + 1}H`;
+    out.write(`\x1b[?2026h${s}\x1b[?2026l`);
+    prevFrame = frame;
   }
 
-  // Move the terminal cursor from the end of the box to `cursor` within the input.
-  function placeCursor(box: string[]) {
+  // [row within the box, column] of `cursor`.
+  function cursorPos(): [number, number] {
     const lines = input.split("\n");
     let li = 0;
     let ci = cursor;
     while (li < lines.length - 1 && ci > [...lines[li]!].length) ci -= [...lines[li++]!].length + 1;
     const [r, c] = locate(lines[li]!, ci);
-    const pre = box.length - lines.length - footer().length; // blank line and rule above the input
-    const target = pre + lines.slice(0, li).reduce((n, l) => n + rows(wrap(l)), 0) + r;
-    const total = box.reduce((n, l) => n + rows(l), 0);
-    cursorUp = total - 1 - target;
-    put((cursorUp > 0 ? `${ESC}${cursorUp}A` : "") + "\r" + (c > 0 ? `${ESC}${c}C` : ""));
+    return [preRows() + lines.slice(0, li).reduce((n, l) => n + wrapRows(l).rows.length, 0) + r, c];
   }
 
-  // Output for the frame being built by update(), or null when writes go straight out.
-  let frame: string | null = null;
-  function put(s: string) {
-    if (frame !== null) frame += s;
-    else out.write(s);
+  function update(fn: () => void) {
+    fn();
+    render();
   }
 
-  // Redraw as one write wrapped in synchronized output (ESC[?2026h/l), so the terminal
-  // shows only the finished frame, never the cleared one. Terminals without it ignore the codes.
-  function update(fn: () => number | void) {
-    if (frame !== null) return void fn(); // already inside a frame
-    frame = "";
-    try {
-      const prevBox = boxRows;
-      const prevOut = liveRows - pad - boxRows;
-      clear();
-      const written = fn() || 0;
-      draw((outRows, bRows) => {
-        // New output fills the padding first (or, if it shrank, padding keeps the box in place).
-        let p = Math.max(0, pad - (outRows + written - prevOut));
-        if (p === 0) borrowed = 0;
-        // A growing box takes padding; a shrinking one returns only what it took and
-        // otherwise moves up, leaving the freed rows blank below it instead of above.
-        const grow = bRows - prevBox;
-        const t = grow > 0 ? Math.min(p, grow) : -Math.min(borrowed, -grow);
-        p -= t;
-        borrowed += t;
-        return p;
-      });
-    } finally {
-      const f = frame;
-      frame = null;
-      out.write(`\x1b[?2026h${f}\x1b[?2026l`);
-    }
+  // Scroll the output by n rows (negative is up). Reaching the bottom resumes following.
+  function scrollBy(n: number) {
+    const next = Math.max(0, (top ?? maxTop) + n);
+    if (next === (top ?? maxTop)) return;
+    top = next;
+    render();
   }
 
   function print(text: string, md?: Markdown) {
@@ -203,21 +201,14 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
       const parts = (partial + text).split("\n");
       partial = parts.pop()!;
       fmt = md;
-      if (!parts.length) return 0;
-      const done = parts
-        .map((l, i) => {
-          const f = i === 0 ? prev : md;
-          return wrap(f ? f.line(l) : l);
-        })
-        .filter((l) => {
-          const blank = l.trim() === "";
-          if (blank && lastBlank) return false;
-          lastBlank = blank;
-          return true;
-        });
-      if (!done.length) return 0;
-      put(done.join("\n") + "\n");
-      return done.reduce((n, l) => n + rows(l), 0);
+      parts.forEach((l, i) => {
+        const f = i === 0 ? prev : md;
+        const text = f ? f.line(l) : l;
+        const blank = text.trim() === "";
+        if (blank && lastBlank) return;
+        lastBlank = blank;
+        history.push({ text });
+      });
     });
   }
 
@@ -262,11 +253,11 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
   }
 
   function key(s: string) {
-    if (s === "\x03" || (s === "\x04" && !input)) return onExit();
+    if (s === "\x03") return onExit();
     if (s === "\x1b") {
       const cancelled = pending;
       pending = "";
-      // Escape in normal mode stops the running turn (unless it's just cancelling a pending d/f/F);
+      // Escape in normal mode stops the running turn (unless it's just cancelling a pending d/f/F/g);
       // in insert mode it only switches to normal.
       if (mode === "normal") return void (!cancelled && working && onInterrupt());
       // Like vim, leaving insert mode steps back onto the last typed char (not past a line start).
@@ -291,7 +282,20 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
       }
       // ;: repeat the last f/F in the same direction.
       if (s === ";") return void (lastFind && find(lastFind.char, lastFind.back));
-      if (s === "d" || s === "f" || s === "F") return void (pending = s);
+      // gg / G: go to the first / last line of the input, on its first non-blank char.
+      if (pending === "g" || s === "G") {
+        const first = pending === "g";
+        pending = "";
+        if (first && s !== "g") return;
+        const a = [...input];
+        let i = first ? 0 : a.lastIndexOf("\n") + 1;
+        while (a[i] === " " || a[i] === "\t") i++;
+        // An all-blank line has no non-blank char: stay on its last char, like vim.
+        if ((a[i] === undefined || a[i] === "\n") && i > 0 && a[i - 1] !== "\n") i--;
+        if (i !== cursor) update(() => { cursor = i; });
+        return;
+      }
+      if (s === "d" || s === "f" || s === "F" || s === "g") return void (pending = s);
       if (s === "i") return setMode("insert");
       // o / O: open a new line below / above the cursor's line and start typing on it.
       if (s === "o" || s === "O") {
@@ -305,6 +309,18 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
           cursor = s === "o" ? at + 1 : at;
         });
         return setMode("insert");
+      }
+      // D: delete from the cursor to the end of its line, landing on the new last char.
+      if (s === "D") {
+        const a = [...input];
+        let end = cursor;
+        while (end < a.length && a[end] !== "\n") end++;
+        if (end === cursor) return;
+        return update(() => {
+          a.splice(cursor, end - cursor);
+          input = a.join("");
+          if (cursor > 0 && a[cursor - 1] !== "\n") cursor--;
+        });
       }
       // x: delete the char under the cursor; if that was the line's last char, step back onto the new last one.
       if (s === "x") {
@@ -405,6 +421,12 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
   function onData(buf: Buffer) {
     const tokens = buf.toString("utf8").match(/\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b.?|[\s\S]/gu) ?? [];
     for (const t of tokens) {
+      // Up/Down (also what the mouse wheel sends, via alternate scroll mode) scroll one row.
+      const scroll = { "\x1b[A": -1, "\x1b[B": 1 }[t];
+      if (scroll) {
+        scrollBy(scroll);
+        continue;
+      }
       // A lone ESC is the Escape key (kitty sends it as ESC[27u, which decode() handles).
       const k = t === "\x1b" ? t : t.startsWith("\x1b") ? decode(t) : t;
       if (k) key(k);
@@ -414,14 +436,23 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
   process.stdin.setRawMode(true);
   process.stdin.resume();
   process.stdin.on("data", onData);
+  // Full-screen: switch to the alternate screen (lemur draws everything; the shell's screen and
+  // scrollback come back on exit) with alternate scroll mode, which makes the mouse wheel send
+  // Up/Down so it scrolls the output while the terminal's own text selection keeps working.
   // Kitty keyboard protocol, "disambiguate" level: lets Shift+Enter differ from Enter.
-  // Terminals that don't support it ignore this.
-  out.write(`${ESC}>1u`);
-  // Start from a clean screen and scrollback; after /reload the app replays its history.
-  out.write(`${ESC}2J${ESC}3J${ESC}H`);
+  // Terminals that don't support any of these ignore them.
+  out.write(`${ESC}?1049h${ESC}?1007h${ESC}>1u${ESC}2J`);
+  let stopped = false;
+  const restore = () => {
+    if (stopped) return;
+    stopped = true;
+    out.write(`${ESC}0m${ESC}?1007l${ESC}?1049l${ESC}<u${ESC}0 q`); // also restore the default cursor shape
+  };
+  // Leave the alternate screen even if lemur crashes.
+  process.on("exit", restore);
   setMode("insert");
-  draw((o, b) => Math.max(0, (out.rows || 24) - o - b));
-  out.on("resize", () => update(() => {}));
+  render();
+  out.on("resize", render);
 
   return {
     print,
@@ -436,9 +467,7 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
       if (working !== on) update(() => { working = on; });
     },
     stop() {
-      clear();
-      if (partial) out.write(wrap(shown()) + "\n");
-      out.write(`${ESC}<u${ESC}0 q`); // also restore the default cursor shape
+      restore();
       process.stdin.off("data", onData);
       process.stdin.setRawMode(false);
       process.stdin.pause();
