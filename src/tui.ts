@@ -137,6 +137,8 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
     }
     const all: string[] = [];
     for (const h of history) for (const r of (h.rows ??= screenRows(h.text))) all.push(r);
+    // A table still coming in, aligned so far.
+    for (const l of fmt?.pending() ?? []) all.push(...screenRows(l));
     if (partial) all.push(...screenRows(shown()));
     return all;
   }
@@ -200,20 +202,31 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
       const prev = partial ? fmt : md;
       const parts = (partial + text).split("\n");
       partial = parts.pop()!;
-      fmt = md;
       parts.forEach((l, i) => {
         const f = i === 0 ? prev : md;
-        const text = f ? f.line(l) : l;
-        const blank = text.trim() === "";
-        if (blank && lastBlank) return;
-        lastBlank = blank;
-        history.push({ text });
+        for (const t of f ? f.line(l) : [l]) add(t);
       });
+      // Switching formatters ends whatever the old one was holding (e.g. a table).
+      if (fmt && fmt !== md) fmt.flush().forEach(add);
+      fmt = md;
     });
   }
 
+  // Append a finished line to the output, never two blank lines in a row.
+  function add(text: string) {
+    const blank = text.trim() === "";
+    if (blank && lastBlank) return;
+    lastBlank = blank;
+    history.push({ text });
+  }
+
+  // Finish the in-progress line, and draw any table the formatter is still holding.
   function endLine() {
     if (partial) print("\n", fmt);
+    if (fmt) {
+      const held = fmt.flush();
+      if (held.length) update(() => held.forEach(add));
+    }
   }
 
   function line(text: string) {
@@ -393,6 +406,10 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
       });
     }
     if (s !== "\n" && s < " ") return;
+    insertText(s);
+  }
+
+  function insertText(s: string) {
     update(() => {
       const a = [...input];
       const add = [...s];
@@ -400,6 +417,35 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
       input = a.join("");
       cursor += add.length;
     });
+  }
+
+  // Bracketed paste: the terminal wraps pasted text in these markers, so its newlines go into
+  // the input instead of acting as Enter. `paste` holds the text received so far, or null.
+  const PASTE_START = "\x1b[200~";
+  const PASTE_END = "\x1b[201~";
+  let paste: string | null = null;
+
+  function onData(buf: Buffer) {
+    let s = buf.toString("utf8");
+    while (s) {
+      if (paste !== null) {
+        // A big paste can arrive over several chunks; wait for the end marker.
+        const all = paste + s;
+        const end = all.indexOf(PASTE_END);
+        if (end < 0) return void (paste = all);
+        paste = null;
+        // Newlines arrive as \r; keep tabs and newlines, drop other control chars.
+        const text = all.slice(0, end).replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+        if (text) insertText(text);
+        s = all.slice(end + PASTE_END.length);
+        continue;
+      }
+      const start = s.indexOf(PASTE_START);
+      keys(start < 0 ? s : s.slice(0, start));
+      if (start < 0) return;
+      paste = "";
+      s = s.slice(start + PASTE_START.length);
+    }
   }
 
   // Map modified-key escape sequences to what key() understands.
@@ -418,8 +464,9 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
     if (!mods) return String.fromCodePoint(cp);
   }
 
-  function onData(buf: Buffer) {
-    const tokens = buf.toString("utf8").match(/\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b.?|[\s\S]/gu) ?? [];
+  // Typed input: split into keys and escape sequences.
+  function keys(s: string) {
+    const tokens = s.match(/\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b.?|[\s\S]/gu) ?? [];
     for (const t of tokens) {
       // Up/Down (also what the mouse wheel sends, via alternate scroll mode) scroll one row.
       const scroll = { "\x1b[A": -1, "\x1b[B": 1 }[t];
@@ -440,13 +487,14 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
   // scrollback come back on exit) with alternate scroll mode, which makes the mouse wheel send
   // Up/Down so it scrolls the output while the terminal's own text selection keeps working.
   // Kitty keyboard protocol, "disambiguate" level: lets Shift+Enter differ from Enter.
+  // Bracketed paste (?2004) marks pasted text so newlines in it don't send the message.
   // Terminals that don't support any of these ignore them.
-  out.write(`${ESC}?1049h${ESC}?1007h${ESC}>1u${ESC}2J`);
+  out.write(`${ESC}?1049h${ESC}?1007h${ESC}?2004h${ESC}>1u${ESC}2J`);
   let stopped = false;
   const restore = () => {
     if (stopped) return;
     stopped = true;
-    out.write(`${ESC}0m${ESC}?1007l${ESC}?1049l${ESC}<u${ESC}0 q`); // also restore the default cursor shape
+    out.write(`${ESC}0m${ESC}?2004l${ESC}?1007l${ESC}?1049l${ESC}<u${ESC}0 q`); // also restore the default cursor shape
   };
   // Leave the alternate screen even if lemur crashes.
   process.on("exit", restore);
