@@ -12,9 +12,20 @@ const text = (t: string, isError = false) => ({
 const truncate = (s: string) =>
   s.length > MAX_OUTPUT ? `[truncated, showing last ${MAX_OUTPUT} chars]\n${s.slice(-MAX_OUTPUT)}` : s;
 
+// Image files `read` returns as images instead of text.
+const IMAGE_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+};
+// The API rejects larger images, which would fail the whole turn.
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
 const read = tool(
   "read",
-  "Read a text file. Returns lines prefixed with line numbers. Use offset and limit for large files.",
+  "Read a file. Text files return lines prefixed with line numbers; use offset and limit for large files. Images (png, jpg, jpeg, gif, webp) return the image itself.",
   {
     path: z.string().describe("File path, absolute or relative to the working directory"),
     offset: z.number().int().min(1).optional().describe("First line to read, 1-indexed"),
@@ -23,6 +34,13 @@ const read = tool(
   async ({ path, offset = 1, limit = 2000 }) => {
     const file = Bun.file(resolve(path));
     if (!(await file.exists())) return text(`File not found: ${path}`, true);
+    const mimeType = IMAGE_TYPES[path.split(".").pop()!.toLowerCase()];
+    if (mimeType) {
+      if (file.size > MAX_IMAGE_BYTES)
+        return text(`Image is ${(file.size / 1024 / 1024).toFixed(1)} MB; the limit is 5 MB. Shrink a copy first (e.g. sips -Z 2000).`, true);
+      const data = Buffer.from(await file.arrayBuffer()).toString("base64");
+      return { content: [{ type: "image" as const, data, mimeType }], isError: false };
+    }
     const lines = (await file.text()).split("\n");
     const slice = lines.slice(offset - 1, offset - 1 + limit);
     const body = slice.map((l, i) => `${offset + i}\t${l}`).join("\n");

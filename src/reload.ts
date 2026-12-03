@@ -2,6 +2,9 @@ import { homedir } from "node:os";
 
 export const RELOAD_CODE = 75;
 
+// Where lemur keeps its files (saved sessions, pasted images): the standard macOS app-data folder.
+export const DATA_DIR = `${homedir()}/Library/Application Support/lemur`;
+
 // Render events: plain data that app.ts replays after /reload so old output picks up new styling.
 export type Ev =
   | { k: "user"; text: string }
@@ -11,7 +14,8 @@ export type Ev =
   | { k: "thinking"; text: string }
   | { k: "stop" }
   | { k: "final"; id: string; content: ({ text: string } | { tool: string; input: Record<string, unknown> })[] }
-  | { k: "error"; subtype: string };
+  | { k: "error"; subtype: string }
+  | { k: "reloaded" };
 
 export type ReloadState = { sessionId?: string; log: Ev[] };
 
@@ -28,7 +32,7 @@ export async function saveState(state: ReloadState) {
 
 // Latest session per working directory, for `lemur -c`.
 const lastFile = () =>
-  Bun.file(`${homedir()}/.lemur/last/${Bun.hash(process.cwd()).toString(36)}.json`);
+  Bun.file(`${DATA_DIR}/last/${Bun.hash(process.cwd()).toString(36)}.json`);
 
 export async function loadLast(): Promise<ReloadState | undefined> {
   return (await lastFile().exists()) ? lastFile().json() : undefined;

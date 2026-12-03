@@ -10,7 +10,8 @@ const md = createMarkdown();
 
 // A /reload restores its own state; otherwise `-c` continues the latest session in this directory.
 const cont = process.argv.slice(2).some((a) => a === "-c" || a === "--continue");
-const prev = (await loadState()) ?? (cont ? await loadLast() : undefined);
+const reloaded = await loadState();
+const prev = reloaded ?? (cont ? await loadLast() : undefined);
 let sessionId = prev?.sessionId;
 const agent = startAgent(sessionId);
 
@@ -34,25 +35,25 @@ async function reload() {
 // Background colors (256-color palette) for user messages and tool calls.
 const USER_BG = 17; // dark blue
 const TOOL_BG = 22; // dark green
-const INTERRUPT_BG = 52; // dark red
+const NOTICE_BG = "51;41;63"; // #33293f dark purple, for "Interrupted" and "Reloaded"
 
 // True when the last thing printed already ends in a blank line (or nothing is above),
 // so back-to-back blocks share one separator instead of stacking two.
 let gap = true;
 
 // A tinted block with a padding row above and below, set off by blank (untinted) lines.
-function block(text: string, color: number) {
+function block(text: string, color: number | string) {
   tui.line(`${gap ? "" : "\n"}${tui.tint(`\n${text}\n`, color)}\n`);
   gap = true;
 }
 
 const tui = createTui(
-  (text) => {
+  (text, sent) => {
     if (text === "/reload") return void reload();
     emit({ k: "user", text });
     suggestion++; // drop any suggestion still being generated
     tui.setWorking(true);
-    agent.send(text);
+    agent.send(sent);
   },
   async () => {
     tui.stop();
@@ -126,9 +127,12 @@ function render(ev: Ev) {
         if ("tool" in c) block(tui.dim(`${displayName(c.tool)} ${summarize(c.input)}`), TOOL_BG);
       }
       break;
+    case "reloaded":
+      block("Reloaded", NOTICE_BG);
+      break;
     case "error":
       if (ev.subtype === "interrupted") {
-        block("Interrupted", INTERRUPT_BG);
+        block("Interrupted", NOTICE_BG);
         break;
       }
       tui.line(`error: ${ev.subtype}`);
@@ -165,6 +169,8 @@ function events(msg: SDKMessage): Ev[] {
 }
 
 for (const ev of prev?.log ?? []) emit(ev);
+// Mark the restart; it's logged, so earlier reloads stay visible after later ones.
+if (reloaded) emit({ k: "reloaded" });
 
 // Status line under the input box: model • effort • context % • five-hour usage %.
 const stat: { model?: string; effort?: string | null; context?: number; usage?: number } = {

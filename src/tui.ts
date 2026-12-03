@@ -1,11 +1,13 @@
 import type { Markdown } from "./markdown";
+import { pastedImages, TAG } from "./images";
 
 const ESC = "\x1b[";
 const dim = (s: string) => `${ESC}2m${s}${ESC}0m`;
 // Background tint across the full row: ESC[K erases to end of line using the current bg color.
 // Inner resets (e.g. from dim) would drop the bg, so re-apply it after each one.
-const tint = (s: string, color = 236) => {
-  const bg = `${ESC}48;5;${color}m`;
+// `color` is a 256-color palette number, or an exact "r;g;b" (some terminals mute the palette).
+const tint = (s: string, color: number | string = 236) => {
+  const bg = `${ESC}48;${typeof color === "number" ? `5;${color}` : `2;${color}`}m`;
   return s
     .split("\n")
     .map((l) => `${bg}${l.replaceAll(`${ESC}0m`, `${ESC}0m${bg}`)}${ESC}K${ESC}0m`)
@@ -91,7 +93,15 @@ function locate(line: string, ci: number): [number, number] {
   return [rows.length - 1, rowWidth(rows.at(-1)!)];
 }
 
-export function createTui(onSubmit: (text: string) => void, onExit: () => void, onInterrupt: () => void) {
+// Start index of each image tag in s.
+function tagsIn(s: string) {
+  const at: number[] = [];
+  for (let i = s.indexOf(TAG); i >= 0; i = s.indexOf(TAG, i + TAG.length)) at.push(i);
+  return at;
+}
+
+// `text` is what you typed (shown in the conversation); `sent` has image tags expanded to their paths.
+export function createTui(onSubmit: (text: string, sent: string) => void, onExit: () => void, onInterrupt: () => void) {
   let input = "";
   // Cursor position in `input`, in code points.
   let cursor = 0;
@@ -124,7 +134,7 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
   let tick = 0;
   let ticker: ReturnType<typeof setInterval> | undefined;
   const wave = (i: number) =>
-    [0, 1, 2, 3, 4, 5, 6].map((x) => "▁▂▃▄▅▆▇█"[Math.round(3.5 + 3.5 * Math.sin(((x - i) * Math.PI) / 4))]).join("");
+    [0, 1, 2, 3, 4, 5, 6].map((x) => "▂▃▄▅▆▇"[Math.round(2.5 + 2.5 * Math.sin(((x - i) * Math.PI) / 4))]).join("");
 
   // Suggested next message, shown whenever the input is empty (including after deleting
   // everything); Tab accepts it. Sending a message clears it.
@@ -136,7 +146,12 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
     lines.push(dim(label + "─".repeat(Math.max(0, width() - Bun.stringWidth(label)))));
     // An empty input shows the suggested next message, dimmed.
     if (!input && suggestion) for (const l of suggestion.split("\n")) lines.push(...screenRows(dim(l)));
-    else for (const l of input.split("\n")) lines.push(...screenRows(l));
+    else {
+      // Image tags are colored, so they read as attachments rather than typed text.
+      let i = 0;
+      const shownInput = input.replaceAll(TAG, () => (images[i++] ? `${ESC}38;5;75m${TAG}${ESC}39m` : TAG));
+      for (const l of shownInput.split("\n")) lines.push(...screenRows(l));
+    }
     lines.push(dim("─".repeat(width())), ...screenRows(dim(status)));
     return lines;
   }
@@ -195,8 +210,39 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
     return [preRows() + lines.slice(0, li).reduce((n, l) => n + wrapRows(l).rows.length, 0) + r, c];
   }
 
-  function update(fn: () => void) {
+  // The image behind each `[Image]` tag in the input, in order; null for one typed by hand.
+  let images: (string | null)[] = [];
+
+  // After an edit, keep each tag's image: tags before and after the changed span keep theirs,
+  // tags the edit touched are dropped, and new tags in it take `added` in order.
+  function remapImages(before: string, after: string, added: string[]) {
+    let pre = 0;
+    while (pre < before.length && pre < after.length && before[pre] === after[pre]) pre++;
+    let suf = 0;
+    while (suf < before.length - pre && suf < after.length - pre && before.at(-1 - suf) === after.at(-1 - suf)) suf++;
+    const old = tagsIn(before).map((at, i) => ({ at, image: images[i] ?? null }));
+    const head = old.filter((t) => t.at + TAG.length <= pre);
+    const tail = old.filter((t) => t.at >= before.length - suf);
+    images = tagsIn(after).map((at) =>
+      at + TAG.length <= pre ? head.shift()?.image ?? null
+      : at >= after.length - suf ? tail.shift()?.image ?? null
+      : added.shift() ?? null,
+    );
+  }
+
+  // The input with each image tag replaced by `[Image: <path>]`, for sending.
+  function expandImages(s: string) {
+    let i = 0;
+    return s.replaceAll(TAG, () => {
+      const p = images[i++];
+      return p ? `[Image: ${p}]` : TAG;
+    });
+  }
+
+  function update(fn: () => void, added: string[] = []) {
+    const before = input;
     fn();
+    if (input !== before) remapImages(before, input, added);
     render();
   }
 
@@ -415,8 +461,9 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
     if (s === "\r") {
       const text = input.trim();
       if (!text) return;
+      const sent = expandImages(input).trim();
       update(() => { input = ""; cursor = 0; suggestion = ""; });
-      onSubmit(text);
+      onSubmit(text, sent);
       return;
     }
     if (s === "\x7f" || s === "\b") {
@@ -431,14 +478,14 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
     insertText(s);
   }
 
-  function insertText(s: string) {
+  function insertText(s: string, added: string[] = []) {
     update(() => {
       const a = [...input];
       const add = [...s];
       a.splice(cursor, 0, ...add);
       input = a.join("");
       cursor += add.length;
-    });
+    }, added);
   }
 
   // Bracketed paste: the terminal wraps pasted text in these markers, so its newlines go into
@@ -458,7 +505,10 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
         paste = null;
         // Newlines arrive as \r; keep tabs and newlines, drop other control chars.
         const text = all.slice(0, end).replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
-        if (text) insertText(text);
+        // Pasted image paths (e.g. a dragged-in screenshot) become [Image] tags.
+        const img = pastedImages(text);
+        if (img) insertText(img.text, img.paths);
+        else if (text) insertText(text);
         s = all.slice(end + PASTE_END.length);
         continue;
       }
@@ -540,7 +590,7 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
       if (on) {
         tick = 0;
         // Only the rule's row changes each tick, so each frame rewrites just that row.
-        ticker = setInterval(() => update(() => { tick++; }), 100);
+        ticker = setInterval(() => update(() => { tick++; }), 120);
         ticker.unref();
       }
       update(() => { working = on; });
