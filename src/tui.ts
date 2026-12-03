@@ -18,7 +18,7 @@ const out = process.stdout
 const width = () => out.columns || 80
 
 // One escape sequence (CSI), or one char.
-const TOKEN = /\x1b\[[0-?]*[ -\/]*[@-~]|[\s\S]/gu
+const TOKEN = /\x1b\[[0-?]*[ -/]*[@-~]|[\s\S]/gu
 
 // Reverse-video the cells [from, to) of a drawn row, keeping its own styles.
 function highlight(row: string, from: number, to: number) {
@@ -33,7 +33,10 @@ function highlight(row: string, from: number, to: number) {
       continue
     }
     const inside = col >= from && col < to
-    if (inside !== on) s += `${ESC}${(on = inside) ? 7 : 27}m`
+    if (inside !== on) {
+      on = inside
+      s += `${ESC}${on ? 7 : 27}m`
+    }
     s += t
     col += Bun.stringWidth(t)
   }
@@ -44,7 +47,7 @@ function highlight(row: string, from: number, to: number) {
 function cells(row: string, from: number, to: number) {
   let col = 0
   let s = ""
-  for (const ch of row.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, "")) {
+  for (const ch of row.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")) {
     if (col >= from && col < to) s += ch
     col += Bun.stringWidth(ch)
   }
@@ -59,7 +62,7 @@ const charClass = (c = "") => (/\s/.test(c) ? 0 : /[\p{L}\p{N}_]/u.test(c) ? 1 :
 function wordAt(row: string, col: number): [number, number] | null {
   const chars: { ch: string; col: number; w: number }[] = []
   let c = 0
-  for (const ch of row.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, "")) {
+  for (const ch of row.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")) {
     const w = Math.max(1, Bun.stringWidth(ch))
     chars.push({ ch, col: c, w })
     c += w
@@ -93,7 +96,7 @@ type Tok = { t: string; i: number }
 function wrapRows(line: string) {
   const w = Math.max(1, width() - 1)
   let n = 0
-  const tokens = (line.match(/\x1b\[[0-9;?]*[ -\/]*[@-~]|[\s\S]/gu) ?? []).map((t): Tok => ({
+  const tokens = (line.match(/\x1b\[[0-9;?]*[ -/]*[@-~]|[\s\S]/gu) ?? []).map((t): Tok => ({
     t,
     i: t.startsWith("\x1b") ? -1 : n++,
   }))
@@ -790,7 +793,7 @@ export function createTui(
 
   // Typed input: split into keys and escape sequences.
   function keys(s: string) {
-    const tokens = s.match(/\x1b\[[0-?]*[ -\/]*[@-~]|\x1b.?|[\s\S]/gu) ?? []
+    const tokens = s.match(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b.?|[\s\S]/gu) ?? []
     for (const t of tokens) {
       if (t.startsWith("\x1b[<")) {
         mouse(t)
