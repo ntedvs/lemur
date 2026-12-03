@@ -3,6 +3,7 @@ import { startAgent } from "./agent";
 import { displayName } from "./tools";
 import { createTui } from "./tui";
 import { createMarkdown } from "./markdown";
+import { suggest } from "./suggest";
 import { loadLast, loadState, RELOAD_CODE, saveLast, saveState, type Ev } from "./reload";
 
 const md = createMarkdown();
@@ -49,6 +50,7 @@ const tui = createTui(
   (text) => {
     if (text === "/reload") return void reload();
     emit({ k: "user", text });
+    suggestion++; // drop any suggestion still being generated
     tui.setWorking(true);
     agent.send(text);
   },
@@ -201,6 +203,33 @@ async function refreshStatus() {
 showStatus();
 void refreshStatus();
 
+// The conversation's messages only (no tool calls or thinking), from the render log.
+function turns() {
+  const out: { role: "user" | "assistant"; text: string }[] = [];
+  for (const ev of log) {
+    if (ev.k === "user") out.push({ role: "user", text: ev.text });
+    else if (ev.k === "text") {
+      const last = out.at(-1);
+      if (last?.role === "assistant") last.text += ev.text;
+      else out.push({ role: "assistant", text: ev.text });
+    } else if (ev.k === "start" && ev.block === "text" && out.at(-1)?.role === "assistant") out.at(-1)!.text += "\n\n";
+  }
+  return out;
+}
+
+// Counts sent messages, so a suggestion that finishes after the next message is sent is dropped.
+let suggestion = 0;
+async function suggestNext() {
+  const id = ++suggestion;
+  const conversation = turns();
+  if (!conversation.length) return;
+  const text = await suggest(conversation);
+  if (text && id === suggestion) tui.setSuggestion(text);
+}
+
+// A resumed session (`lemur -c` or /reload) gets a suggestion right away, as if its last turn just ended.
+if (prev?.log.length) void suggestNext();
+
 for await (const msg of agent.messages) {
   if ("session_id" in msg && msg.session_id) sessionId = msg.session_id;
   if (msg.type === "system" && msg.subtype === "init") {
@@ -212,6 +241,7 @@ for await (const msg of agent.messages) {
   // Checkpoint after each turn so `-c` works even if lemur is killed.
   if (msg.type === "result") {
     tui.setWorking(false);
+    void suggestNext();
     interrupted = false;
     void refreshStatus();
   }

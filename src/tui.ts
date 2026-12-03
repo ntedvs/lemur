@@ -120,11 +120,23 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
   const preRows = () => (partial || !lastBlank ? 2 : 1);
 
   // The input box as screen rows: blank line, rule (with label), input, rule, status.
+  // Loader after "Working": a sine wave of block heights scrolling across 7 cells, one step per tick.
+  let tick = 0;
+  let ticker: ReturnType<typeof setInterval> | undefined;
+  const wave = (i: number) =>
+    [0, 1, 2, 3, 4, 5, 6].map((x) => "▁▂▃▄▅▆▇█"[Math.round(3.5 + 3.5 * Math.sin(((x - i) * Math.PI) / 4))]).join("");
+
+  // Suggested next message, shown whenever the input is empty (including after deleting
+  // everything); Tab accepts it. Sending a message clears it.
+  let suggestion = "";
+
   function boxRows() {
-    const label = working ? "── Working " : "";
+    const label = working ? `── Working ${wave(tick)} ` : "";
     const lines = preRows() === 2 ? [""] : [];
     lines.push(dim(label + "─".repeat(Math.max(0, width() - Bun.stringWidth(label)))));
-    for (const l of input.split("\n")) lines.push(...screenRows(l));
+    // An empty input shows the suggested next message, dimmed.
+    if (!input && suggestion) for (const l of suggestion.split("\n")) lines.push(...screenRows(dim(l)));
+    else for (const l of input.split("\n")) lines.push(...screenRows(l));
     lines.push(dim("─".repeat(width())), ...screenRows(dim(status)));
     return lines;
   }
@@ -267,6 +279,16 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
 
   function key(s: string) {
     if (s === "\x03") return onExit();
+    // Tab: accept the suggestion and keep typing after it.
+    if (s === "\t") {
+      if (input || !suggestion) return;
+      const text = suggestion;
+      update(() => {
+        input = text;
+        cursor = [...text].length;
+      });
+      return setMode("insert");
+    }
     if (s === "\x1b") {
       const cancelled = pending;
       pending = "";
@@ -393,7 +415,7 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
     if (s === "\r") {
       const text = input.trim();
       if (!text) return;
-      update(() => { input = ""; cursor = 0; });
+      update(() => { input = ""; cursor = 0; suggestion = ""; });
       onSubmit(text);
       return;
     }
@@ -512,9 +534,24 @@ export function createTui(onSubmit: (text: string) => void, onExit: () => void, 
       if (status !== text) update(() => { status = text; });
     },
     setWorking(on: boolean) {
-      if (working !== on) update(() => { working = on; });
+      if (working === on) return;
+      clearInterval(ticker);
+      ticker = undefined;
+      if (on) {
+        tick = 0;
+        // Only the rule's row changes each tick, so each frame rewrites just that row.
+        ticker = setInterval(() => update(() => { tick++; }), 100);
+        ticker.unref();
+      }
+      update(() => { working = on; });
+    },
+    // Set the suggested next message; it shows whenever the input is empty.
+    setSuggestion(text: string) {
+      if (suggestion === text) return;
+      update(() => { suggestion = text; });
     },
     stop() {
+      clearInterval(ticker);
       restore();
       process.stdin.off("data", onData);
       process.stdin.setRawMode(false);
