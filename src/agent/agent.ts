@@ -4,8 +4,26 @@ import {
   type SDKMessage,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk"
-import systemPrompt from "./system.md" with { type: "text" }
+import { readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import basePrompt from "./system.md" with { type: "text" }
 import { server, toolNames } from "./tools"
+
+// The user's global instructions, ~/.config/lemur/AGENTS.md, appended to the system prompt if present.
+function userInstructions() {
+  try {
+    return readFileSync(`${homedir()}/.config/lemur/AGENTS.md`, "utf8").trim()
+  } catch {
+    return ""
+  }
+}
+
+function buildSystemPrompt() {
+  const extra = userInstructions()
+  return extra
+    ? `${basePrompt}\n\n# User instructions (~/.config/lemur/AGENTS.md)\n\n${extra}\n`
+    : basePrompt
+}
 
 export const effort = (process.env.LEMUR_EFFORT || "medium") as EffortLevel
 
@@ -36,7 +54,7 @@ export function startAgent(resume?: string) {
       // "summarized" streams thinking text; the default may omit it.
       thinking: { type: "adaptive", display: "summarized" },
       effort,
-      systemPrompt,
+      systemPrompt: buildSystemPrompt(),
       tools: [],
       allowedTools: toolNames,
       mcpServers: { lemur: server },

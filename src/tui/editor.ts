@@ -1,7 +1,7 @@
 import { remapImages, replaceTags, type Attached } from "../images"
 
 // The message input: text plus a cursor, edited with vim-style modes. "insert" types text;
-// "normal" takes motions and edits (h j k l b $ gg G f F ; a i o O x D dd dw).
+// "normal" takes motions and edits (h j k l b $ gg G f F ; a i o O x D dd dw dt df).
 export type Mode = "insert" | "normal"
 
 // Like vim, a word is a run of letters/digits/_ or a run of other non-blank chars:
@@ -26,7 +26,7 @@ export function createEditor() {
   // Index into the text's code points.
   let cursor = 0
   let mode: Mode = "insert"
-  // An operator waiting for its second key (e.g. the first `d` of `dd`).
+  // An operator waiting for its next key (e.g. the first `d` of `dd`, or `dt` before its char).
   let pending = ""
   // The last f/F search, for ; to repeat.
   let lastFind: { char: string; back: boolean } | undefined
@@ -76,11 +76,17 @@ export function createEditor() {
     if (k === "\n" || k >= " ") insert(k)
   }
 
-  function find(a: string[], { char, back }: { char: string; back: boolean }) {
+  // The index of the next / previous `char` on the cursor's line, or -1 if there's none.
+  function findIndex(a: string[], char: string, back: boolean) {
     let i = cursor
     do i += back ? -1 : 1
     while (i >= 0 && i < a.length && a[i] !== "\n" && a[i] !== char)
-    if (a[i] === char) cursor = i
+    return a[i] === char ? i : -1
+  }
+
+  function find(a: string[], { char, back }: { char: string; back: boolean }) {
+    const i = findIndex(a, char, back)
+    if (i >= 0) cursor = i
   }
 
   // gg / G: the first non-blank char of the line starting at i.
@@ -94,7 +100,20 @@ export function createEditor() {
     const a = [...text]
     const op = pending
     pending = ""
+    // dt / df {char}: delete up to / through the next char on the line.
+    if (op === "dt" || op === "df") {
+      if (k === "\n" || k === "\r" || [...k].length !== 1) return
+      const i = findIndex(a, k, false)
+      if (i < 0) return
+      a.splice(cursor, (op === "dt" ? i : i + 1) - cursor)
+      return set(a.join(""), onChar(a, cursor))
+    }
     if (op === "d") {
+      // d with t / f waits for the char to delete to.
+      if (k === "t" || k === "f") {
+        pending = "d" + k
+        return
+      }
       // dd: delete the cursor's line, landing on the start of the line that takes its place.
       if (k === "d") {
         const lines = text.split("\n")

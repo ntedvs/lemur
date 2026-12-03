@@ -29,27 +29,32 @@ just asked a question, answer it the way a person would, as briefly as it allows
 Always suggest something: if you're unsure, give the most likely short reply.`
 
 const COMPLETE_SYSTEM = `A user is partway through typing a message to their coding agent.
-You get the conversation so far and the text they've typed, up to the word they're in the
-middle of (if any). Write out the message as they'll most likely finish it.
+You get the conversation so far and the text they've typed. Your job is to type the next few
+words for them, as autocomplete.
 
-Reply with the rest of the message, starting with the next word, through the end of the
-current thought only, on one line. Keep it short and to the point: the fewest words that
-finish what they're saying, usually a handful. Don't add extra clauses, explanations, or a
-second thought. Don't be redundant: don't repeat what they've already typed or what the
-conversation already makes clear. If they're answering a question from the agent, finish
-the answer and stop ("yes", not "yes, I want you to build it"). If you're told how the next word starts, your
-reply's first word must start with exactly those letters.
+First decide whether to suggest anything. Suggest ${NONE} when:
+- the typed text already reads as a complete question, request, or sentence, even without
+  ending punctuation ("what should we work on next" is complete), or
+- you're not fairly sure how it continues.
+A wrong or padded suggestion is worse than none.
 
-Your reply goes into their input box as-is, so it must be plain text: no bold, quotes, or
-other formatting, no preamble. Match how this user writes (tone, casing, punctuation), and
-stay plain: no cute or catchy phrasing, jokes, or enthusiasm.
+Otherwise, write only the missing words that finish the current thought: usually two to six
+words, never a second clause or thought. Write as the user, in first person ("when I type",
+not "when the user types"), matching their casing and punctuation. Never restate or
+paraphrase what they've typed. If you're told how the next word starts, your first word must
+start with exactly those letters.
 
-For example (made-up messages; base yours on the actual conversation):
-- typed "can you rename the ", next word starts with "confi", reply: config loader to loadSettings
-- typed "the login page breaks when ", reply: the password is empty
+Reply with nothing but <rest>the missing words</rest>, or <rest>${NONE}</rest>. No reasoning,
+quotes, or notes outside the tags.
 
-Suggesting nothing is fine, and better than a weak guess. If you're not fairly sure how it
-continues, or it already reads as finished, reply with exactly: ${NONE}`
+Examples (made-up; base yours on the actual conversation):
+- typed "can you rename the ", next word starts with "confi": <rest>config loader to loadSettings</rest>
+- typed "the login page breaks when ": <rest>the password is empty</rest>
+- typed "what's left to do on the parser ": <rest>${NONE}</rest>
+- typed "why did you delete that file": <rest>${NONE}</rest>`
+
+// Longest completion worth showing; anything longer is a second thought or a ramble.
+const MAX_WORDS = 10
 
 function transcript(turns: Turn[]) {
   const t = turns
@@ -74,8 +79,9 @@ function usable(text: string | undefined) {
 }
 
 // The likely rest of `typed`, the message being written; undefined if it fails or has none.
-// Haiku returns the whole message, so the completion is whatever follows `typed`.
 export async function complete(turns: Turn[], typed: string) {
+  // Text ending a sentence is finished; there's nothing to complete.
+  if (/[?.!]\s*$/.test(typed)) return undefined
   // Haiku works in whole words, not letters, so it can't reliably continue from inside a
   // half-typed word. It sees the text up to that word plus the word's start, writes from the
   // next whole word on, and the letters already typed are cut off its reply.
@@ -86,10 +92,12 @@ export async function complete(turns: Turn[], typed: string) {
     : ""
   const text = await ask(
     COMPLETE_SYSTEM,
-    `<conversation>\n${transcript(turns)}\n</conversation>\n\n<typed>${before}</typed>\n\n${hint}The rest of the message:`,
+    `<conversation>\n${transcript(turns)}\n</conversation>\n\n<typed>${before}</typed>\n\n${hint}Reply with <rest>…</rest>:`,
   )
-  const reply = usable(text?.split("\n")[0])
-  if (!reply?.startsWith(word)) return undefined
+  // Only what's inside the tags counts, so any reasoning Haiku writes around them is dropped.
+  const rest = text?.match(/<rest>([^\n]*?)<\/rest>/)?.[1]
+  const reply = usable(rest)
+  if (!reply?.startsWith(word) || reply.split(/\s+/).length > MAX_WORDS) return undefined
   return reply.slice(word.length) || undefined
 }
 

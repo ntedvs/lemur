@@ -12,6 +12,9 @@ const width = () => out.columns || 80
 // Typing paused this long asks for a completion of the message.
 const PAUSE_MS = 500
 
+const SPINNER = [..."▘▝▗▖"]
+const SPINNER_MS = 200
+
 type Callbacks = {
   // `text` is what was typed (shown in the conversation); `sent` has image tags expanded to their paths.
   onSubmit: (text: string, sent: string) => void
@@ -49,6 +52,8 @@ export function createTui({ onSubmit, onExit, onInterrupt, onPause }: Callbacks)
   // The input box's extras.
   let status = ""
   let working = false
+  let spinFrame = 0
+  let spinTimer: ReturnType<typeof setInterval> | undefined
   // Suggested next message, shown dimmed while the input is empty; Tab accepts it.
   let suggestion = ""
   // Suggested rest of the message being typed, shown dimmed after the cursor while the input
@@ -65,7 +70,7 @@ export function createTui({ onSubmit, onExit, onInterrupt, onPause }: Callbacks)
   // The input box as screen rows: blank line, rule (with "Working" label), input, rule, status.
   function boxRows() {
     const w = width()
-    const label = working ? "── Working " : ""
+    const label = working ? `── Working ${SPINNER[spinFrame]} ` : ""
     const rows = preRows() === 2 ? [""] : []
     rows.push(dim(label + "─".repeat(Math.max(0, w - Bun.stringWidth(label)))))
     if (!editor.text && suggestion)
@@ -296,6 +301,15 @@ export function createTui({ onSubmit, onExit, onInterrupt, onPause }: Callbacks)
     setWorking(on: boolean) {
       if (working === on) return
       working = on
+      clearInterval(spinTimer)
+      spinFrame = 0
+      if (on) {
+        spinTimer = setInterval(() => {
+          spinFrame = (spinFrame + 1) % SPINNER.length
+          render()
+        }, SPINNER_MS)
+        spinTimer.unref()
+      }
       render()
     },
     // Set the suggested next message; it shows whenever the input is empty.
@@ -311,6 +325,7 @@ export function createTui({ onSubmit, onExit, onInterrupt, onPause }: Callbacks)
       render()
     },
     stop() {
+      clearInterval(spinTimer)
       restore()
       process.stdin.off("data", onData)
       process.stdin.setRawMode(false)
