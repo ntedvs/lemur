@@ -61,6 +61,27 @@ const edit = z.object({
   new_text: z.string().describe("Replacement text"),
 })
 
+type Edit = { old_text?: string; new_text?: string }
+
+// Apply edits in order, each to the result of the previous one: the new text, or an error.
+export function applyEdits(text: string, edits: Edit[]): { text: string } | { error: string } {
+  for (const [i, e] of edits.entries()) {
+    const which = edits.length > 1 ? `Edit ${i + 1}: ` : ""
+    if (e.old_text === undefined || e.new_text === undefined)
+      return { error: `${which}pass both \`old_text\` and \`new_text\`.` }
+    if (e.old_text === "") return { error: `${which}\`old_text\` must not be empty.` }
+    const first = text.indexOf(e.old_text)
+    if (first === -1)
+      return { error: `${which}\`old_text\` not found in file. Nothing was written.` }
+    if (text.indexOf(e.old_text, first + 1) !== -1)
+      return {
+        error: `${which}\`old_text\` appears more than once. Include more surrounding text. Nothing was written.`,
+      }
+    text = text.slice(0, first) + e.new_text + text.slice(first + e.old_text.length)
+  }
+  return { text }
+}
+
 const write = tool(
   "write",
   "Write to a file. If the file is missing or empty, pass `content` to create it. If the file has content, pass `old_text` and `new_text` to replace an exact, unique span of text, or pass `edits` to make several replacements at once. Edits apply in order, each to the result of the previous one, and the file is only written if all of them succeed. Use this for every file change instead of editing through bash.",
@@ -91,24 +112,9 @@ const write = tool(
     if (!all.length)
       return text("File has content. Pass `old_text` and `new_text`, or `edits`, to edit it.", true)
 
-    let result = existing
-    for (const [i, e] of all.entries()) {
-      const which = all.length > 1 ? `Edit ${i + 1}: ` : ""
-      if (e.old_text === undefined || e.new_text === undefined)
-        return text(`${which}pass both \`old_text\` and \`new_text\`.`, true)
-      if (e.old_text === "") return text(`${which}\`old_text\` must not be empty.`, true)
-      const first = result.indexOf(e.old_text)
-      if (first === -1)
-        return text(`${which}\`old_text\` not found in file. Nothing was written.`, true)
-      if (result.indexOf(e.old_text, first + 1) !== -1)
-        return text(
-          `${which}\`old_text\` appears more than once. Include more surrounding text. Nothing was written.`,
-          true,
-        )
-      result = result.slice(0, first) + e.new_text + result.slice(first + e.old_text.length)
-    }
-
-    await Bun.write(file, result)
+    const result = applyEdits(existing, all)
+    if ("error" in result) return text(result.error, true)
+    await Bun.write(file, result.text)
     return text(all.length > 1 ? `Edited ${path} (${all.length} edits)` : `Edited ${path}`)
   },
 )

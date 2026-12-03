@@ -7,6 +7,17 @@ import {
 import systemPrompt from "./system.md" with { type: "text" }
 import { server, toolNames } from "./tools"
 
+export const effort = (process.env.LEMUR_EFFORT || "medium") as EffortLevel
+
+// The environment for the SDK's Claude Code process: without ANTHROPIC_API_KEY, so it uses the
+// claude.ai login rather than API billing.
+export function sdkEnv() {
+  const env = { ...process.env }
+  delete env.ANTHROPIC_API_KEY
+  return env
+}
+
+// The coding agent: a long-running query fed messages as they're sent.
 export function startAgent(resume?: string) {
   const pending: SDKUserMessage[] = []
   let wake: (() => void) | null = null
@@ -18,16 +29,13 @@ export function startAgent(resume?: string) {
     }
   }
 
-  const env = { ...process.env }
-  delete env.ANTHROPIC_API_KEY
-
   const q = query({
     prompt: input(),
     options: {
       model: "opus",
       // "summarized" streams thinking text; the default may omit it.
       thinking: { type: "adaptive", display: "summarized" },
-      effort: (process.env.LEMUR_EFFORT || "medium") as EffortLevel,
+      effort,
       systemPrompt,
       tools: [],
       allowedTools: toolNames,
@@ -36,8 +44,8 @@ export function startAgent(resume?: string) {
       allowDangerouslySkipPermissions: true,
       includePartialMessages: true,
       settingSources: [],
-      env,
-      ...(resume && { resume }),
+      env: sdkEnv(),
+      resume,
     },
   })
 

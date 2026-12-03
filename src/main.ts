@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { tmpdir } from "node:os"
-import { RELOAD_CODE } from "./reload"
+import { RELOAD_CODE } from "./session"
 
 // Supervisor: run the app as a child so /reload can restart it with fresh code.
 // The child writes its state (session id, render log) to stateFile before exiting with RELOAD_CODE.
@@ -8,9 +8,11 @@ if (process.env.LEMUR_WORKER) {
   await import("./app")
 } else {
   const stateFile = `${tmpdir()}/lemur-${process.pid}.json`
-  await Bun.file(stateFile)
-    .delete()
-    .catch(() => {})
+  const clear = () =>
+    Bun.file(stateFile)
+      .delete()
+      .catch(() => {})
+  await clear()
   while (true) {
     const child = Bun.spawn([process.execPath, import.meta.path, ...process.argv.slice(2)], {
       stdio: ["inherit", "inherit", "inherit"],
@@ -18,9 +20,7 @@ if (process.env.LEMUR_WORKER) {
     })
     const code = await child.exited
     if (code !== RELOAD_CODE) {
-      await Bun.file(stateFile)
-        .delete()
-        .catch(() => {})
+      await clear()
       process.exit(code)
     }
   }

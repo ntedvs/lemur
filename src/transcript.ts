@@ -1,0 +1,92 @@
+import { displayName } from "./agent/tools"
+import type { Ev } from "./events"
+import type { Tui } from "./tui"
+import { dim, tint } from "./tui/ansi"
+import { createMarkdown } from "./tui/markdown"
+
+// Background colors for user messages, tool calls, and notices ("Interrupted", "Reloaded").
+const USER_BG = 17 // 256-color palette: dark blue
+const TOOL_BG = 22 // dark green
+const NOTICE_BG = "51;41;63" // #33293f dark purple
+
+// A tool call's input in one short line: its command or path.
+function summarize(input: Record<string, unknown>) {
+  const s = String(input.command ?? input.path ?? "").split("\n")[0]!
+  return s.length > 80 ? s.slice(0, 77) + "..." : s
+}
+
+// Draws events as the conversation's output.
+export function createTranscript(tui: Tui) {
+  const md = createMarkdown()
+  // Ids of messages whose text was streamed, so their final copy isn't printed again.
+  const streamed = new Set<string>()
+  // True when the output ends in a blank line (or is empty), so back-to-back blocks share one
+  // separator instead of stacking two.
+  let gap = true
+  // Trailing newlines of the thinking so far, held back until more thinking follows.
+  let heldNewlines = ""
+
+  // A tinted block with a padding row above and below, set off by blank (untinted) lines.
+  function block(text: string, color: number | string) {
+    tui.line(`${gap ? "" : "\n"}${tint(`\n${text}\n`, color)}\n`)
+    gap = true
+  }
+
+  function line(text: string) {
+    tui.line(text)
+    gap = false
+  }
+
+  return function render(ev: Ev) {
+    switch (ev.k) {
+      case "user":
+        return block(ev.text, USER_BG)
+      case "msg":
+        streamed.add(ev.id)
+        return
+      case "start":
+        if (ev.block === "text") {
+          md.reset()
+          // Set text off from preceding thinking with one blank line.
+          if (!gap) tui.print("\n")
+        }
+        return
+      case "text":
+        tui.print(ev.text, md)
+        gap = false
+        return
+      // Thinking blocks end in "\n\n"; hold back trailing newlines so they're only printed if
+      // more thinking follows, leaving spacing to whatever comes next. Dim each line separately
+      // so partial-line redraws keep their styling.
+      case "thinking": {
+        const t = heldNewlines + ev.text
+        heldNewlines = t.match(/\n*$/)![0]
+        const shown = t.slice(0, t.length - heldNewlines.length)
+        if (shown) {
+          tui.print(
+            shown
+              .split("\n")
+              .map((l) => (l ? dim(l) : l))
+              .join("\n"),
+          )
+          gap = false
+        }
+        return
+      }
+      case "stop":
+        heldNewlines = ""
+        return tui.endLine()
+      case "final":
+        for (const c of ev.content) {
+          if ("text" in c && !streamed.has(ev.id)) line(c.text)
+          if ("tool" in c) block(dim(`${displayName(c.tool)} ${summarize(c.input)}`), TOOL_BG)
+        }
+        return
+      case "reloaded":
+        return block("Reloaded", NOTICE_BG)
+      case "error":
+        if (ev.subtype === "interrupted") return block("Interrupted", NOTICE_BG)
+        return line(`error: ${ev.subtype}`)
+    }
+  }
+}

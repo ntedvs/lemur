@@ -1,0 +1,66 @@
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
+
+// Render events: what the transcript shows, as plain data. The session log is a list of them,
+// replayed after /reload (so old output picks up new styling) and by `lemur -c`.
+export type Ev =
+  | { k: "user"; text: string }
+  | { k: "msg"; id: string }
+  | { k: "start"; block: string }
+  | { k: "text"; text: string }
+  | { k: "thinking"; text: string }
+  | { k: "stop" }
+  | { k: "final"; id: string; content: Part[] }
+  | { k: "error"; subtype: string }
+  | { k: "reloaded" }
+
+// A finished assistant message's content: its text, and the tools it called.
+type Part = { text: string } | { tool: string; input: Record<string, unknown> }
+
+// The events in an SDK message.
+export function toEvents(msg: SDKMessage): Ev[] {
+  if (msg.type === "stream_event") {
+    const e = msg.event
+    if (e.type === "message_start") return [{ k: "msg", id: e.message.id }]
+    if (e.type === "content_block_start") return [{ k: "start", block: e.content_block.type }]
+    if (e.type === "content_block_delta" && e.delta.type === "text_delta")
+      return [{ k: "text", text: e.delta.text }]
+    if (e.type === "content_block_delta" && e.delta.type === "thinking_delta")
+      return [{ k: "thinking", text: e.delta.thinking }]
+    if (e.type === "content_block_stop") return [{ k: "stop" }]
+  } else if (msg.type === "assistant") {
+    const content = msg.message.content.flatMap((c): Part[] =>
+      c.type === "text"
+        ? [{ text: c.text }]
+        : c.type === "tool_use"
+          ? [{ tool: c.name, input: c.input as Record<string, unknown> }]
+          : [],
+    )
+    return [{ k: "final", id: msg.message.id, content }]
+  } else if (msg.type === "result" && msg.subtype !== "success")
+    return [{ k: "error", subtype: msg.subtype }]
+  return []
+}
+
+// Add an event to a log, merging consecutive deltas to keep the log (and replay) small.
+export function append(log: Ev[], ev: Ev) {
+  const last = log.at(-1)
+  if ((ev.k === "text" || ev.k === "thinking") && last?.k === ev.k) last.text += ev.text
+  else log.push({ ...ev })
+}
+
+export type Turn = { role: "user" | "assistant"; text: string }
+
+// The conversation's messages only (no tool calls or thinking).
+export function turns(log: Ev[]): Turn[] {
+  const out: Turn[] = []
+  for (const ev of log) {
+    const last = out.at(-1)
+    if (ev.k === "user") out.push({ role: "user", text: ev.text })
+    else if (ev.k === "text") {
+      if (last?.role === "assistant") last.text += ev.text
+      else out.push({ role: "assistant", text: ev.text })
+    } else if (ev.k === "start" && ev.block === "text" && last?.role === "assistant")
+      last.text += "\n\n"
+  }
+  return out
+}

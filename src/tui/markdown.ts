@@ -1,14 +1,8 @@
 // Minimal line-oriented markdown → ANSI renderer for streamed text.
-// Uses specific "off" codes (not ESC[0m) so styles nest and the tui's tint survives.
-const ESC = "\x1b["
-const sgr = (on: string, off: string) => (s: string) => `${ESC}${on}m${s}${ESC}${off}m`
-const bold = sgr("1", "22")
-const italic = sgr("3", "23")
-const underline = sgr("4", "24")
-const strike = sgr("9", "29")
-const dim = sgr("2", "22")
-const code = sgr("38;5;180", "39")
-const heading = sgr("1;38;5;75", "22;39")
+import { bold, dim, fg, italic, strike, underline } from "./ansi"
+
+const code = fg(180)
+const heading = (s: string) => bold(fg(75)(s))
 
 function emphasis(s: string) {
   return (
@@ -25,13 +19,15 @@ function emphasis(s: string) {
   )
 }
 
-// Swap code spans for placeholders so their contents aren't treated as emphasis,
-// while emphasis can still span across them (e.g. **see `x`**).
+// Swap code spans for placeholders (wrapped in private-use chars) so their contents aren't
+// treated as emphasis, while emphasis can still span across them (e.g. **see `x`**).
 function inline(s: string) {
   const spans: string[] = []
   const masked = s.replace(/`([^`]+)`/g, (_, c) => `${spans.push(c) - 1}`)
   return emphasis(masked).replace(/(\d+)/g, (_, i) => code(spans[Number(i)]!))
 }
+
+const isFence = (l: string) => /^\s*(```|~~~)/.test(l)
 
 // Table rows start with "|"; a separator row has only cells like ---, :--, --: or :-:.
 const isRow = (l: string) => /^\s*\|/.test(l)
@@ -74,23 +70,21 @@ export function createMarkdown() {
   // Rows of the table being received; drawn once it ends, since column widths need every row.
   let rows: string[] = []
 
-  function render(l: string): [string, boolean] {
-    const fence = /^\s*(```|~~~)/.test(l)
-    if (fence) return [dim(l), !inFence]
-    if (inFence) return [code(l), inFence]
+  function render(l: string) {
+    if (isFence(l)) return dim(l)
+    if (inFence) return code(l)
     let m
-    if ((m = l.match(/^(#{1,6})\s+(.*)$/))) return [heading(m[2]!), inFence]
+    if ((m = l.match(/^(#{1,6})\s+(.*)$/))) return heading(m[2]!)
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l))
-      return [dim("─".repeat(Math.min(40, process.stdout.columns || 80))), inFence]
-    if ((m = l.match(/^(\s*)[-*+]\s+(.*)$/))) return [`${m[1]}• ${inline(m[2]!)}`, inFence]
-    if ((m = l.match(/^(\s*)(\d+[.)])\s+(.*)$/)))
-      return [`${m[1]}${dim(m[2]!)} ${inline(m[3]!)}`, inFence]
+      return dim("─".repeat(Math.min(40, process.stdout.columns || 80)))
+    if ((m = l.match(/^(\s*)[-*+]\s+(.*)$/))) return `${m[1]}• ${inline(m[2]!)}`
+    if ((m = l.match(/^(\s*)(\d+[.)])\s+(.*)$/))) return `${m[1]}${dim(m[2]!)} ${inline(m[3]!)}`
     // Quotes: one bar per level of nesting ("> > x" or ">> x").
     if ((m = l.match(/^((?:>\s?)+)(.*)$/))) {
       const depth = m[1]!.split(">").length - 1
-      return [`${dim("│ ".repeat(depth))}${italic(inline(m[2]!))}`, inFence]
+      return `${dim("│ ".repeat(depth))}${italic(inline(m[2]!))}`
     }
-    return [inline(l), inFence]
+    return inline(l)
   }
 
   function flush() {
@@ -108,8 +102,8 @@ export function createMarkdown() {
         return []
       }
       const done = flush()
-      const [s, next] = render(l)
-      inFence = next
+      const s = render(l)
+      if (isFence(l)) inFence = !inFence
       return [...done, s]
     },
     // The table received so far, aligned, to show while it's still coming in.
@@ -117,9 +111,7 @@ export function createMarkdown() {
     // End of the text: draw any table still being held.
     flush,
     // An in-progress line: render without committing state.
-    peek(l: string) {
-      return render(l)[0]
-    },
+    peek: render,
     reset() {
       inFence = false
       rows = []
