@@ -51,6 +51,31 @@ function cells(row: string, from: number, to: number) {
   return s
 }
 
+// Like vim, a word is a run of letters/digits/_ or a run of other non-blank chars:
+// 0 = blank, 1 = word char, 2 = other.
+const charClass = (c = "") => (/\s/.test(c) ? 0 : /[\p{L}\p{N}_]/u.test(c) ? 1 : 2)
+
+// The [first, last] cells of the word at cell `col` of a drawn row, or null on a blank.
+function wordAt(row: string, col: number): [number, number] | null {
+  const chars: { ch: string; col: number; w: number }[] = []
+  let c = 0
+  for (const ch of row.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, "")) {
+    const w = Math.max(1, Bun.stringWidth(ch))
+    chars.push({ ch, col: c, w })
+    c += w
+  }
+  const cls = charClass
+  const k = chars.findIndex((x) => col >= x.col && col < x.col + x.w)
+  if (k < 0) return null
+  const kind = cls(chars[k]!.ch)
+  if (kind === 0) return null
+  let i = k
+  let j = k
+  while (i > 0 && cls(chars[i - 1]!.ch) === kind) i--
+  while (j < chars.length - 1 && cls(chars[j + 1]!.ch) === kind) j++
+  return [chars[i]!.col, chars[j]!.col + chars[j]!.w - 1]
+}
+
 // Put text on the system clipboard: pbcopy on macOS, else OSC 52 (handled by the terminal).
 function copy(text: string) {
   if (process.platform === "darwin") {
@@ -155,6 +180,8 @@ export function createTui(
   onSubmit: (text: string, sent: string) => void,
   onExit: () => void,
   onInterrupt: () => void,
+  // Called with the input once typing pauses, to ask for a completion (see setCompletion).
+  onPause: (input: string) => void = () => {},
 ) {
   let input = ""
   // Cursor position in `input`, in code points.
@@ -189,12 +216,30 @@ export function createTui(
   let ticker: ReturnType<typeof setInterval> | undefined
   const wave = (i: number) =>
     [0, 1, 2, 3, 4, 5, 6]
-      .map((x) => "▂▃▄▅▆▇"[Math.round(2.5 + 2.5 * Math.sin(((x - i) * Math.PI) / 4))])
+      .map((x) => "▁▂▃▄▅▆▇"[Math.round(3 + 3 * Math.sin(((x - i) * Math.PI) / 4))])
       .join("")
 
   // Suggested next message, shown whenever the input is empty (including after deleting
   // everything); Tab accepts it. Sending a message clears it.
   let suggestion = ""
+
+  // Suggested rest of the message being typed, asked for once typing pauses for PAUSE_MS.
+  // Shown dimmed after the cursor while the input is still what it was made for and the
+  // cursor is at its end in insert mode; Tab accepts it.
+  const PAUSE_MS = 500
+  let completion: { for: string; text: string } | null = null
+  let pauseTimer: ReturnType<typeof setTimeout> | undefined
+  const atEnd = () => mode === "insert" && cursor === [...input].length
+  const ghost = () => (completion && completion.for === input && atEnd() ? completion.text : "")
+
+  // The input changed: drop the old completion and wait for the next pause.
+  function edited() {
+    completion = null
+    clearTimeout(pauseTimer)
+    if (!input.trim()) return
+    pauseTimer = setTimeout(() => atEnd() && onPause(input), PAUSE_MS)
+    pauseTimer.unref()
+  }
 
   function boxRows() {
     const label = working ? `── Working ${wave(tick)} ` : ""
@@ -209,7 +254,10 @@ export function createTui(
       const shownInput = input.replaceAll(TAG, () =>
         images[i++] ? `${ESC}38;5;75m${TAG}${ESC}39m` : TAG,
       )
-      for (const l of shownInput.split("\n")) lines.push(...screenRows(l))
+      const ls = shownInput.split("\n")
+      const g = ghost()
+      if (g) ls[ls.length - 1] += dim(g)
+      for (const l of ls) lines.push(...screenRows(l))
     }
     lines.push(dim("─".repeat(width())), ...screenRows(dim(status)))
     return lines
@@ -253,7 +301,7 @@ export function createTui(
       ...view,
       ...box.slice(boxStart, boxStart + boxHeight),
     ]
-    if (sel) {
+    if (sel?.shown) {
       const [[r0, c0], [r1, c1]] = selRange(sel)
       for (let r = r0; r <= r1 && r < frame.length; r++)
         frame[r] = highlight(frame[r]!, r === r0 ? c0 : 0, r === r1 ? c1 + 1 : Infinity)
@@ -273,7 +321,11 @@ export function createTui(
   // Mouse selection: press and drag to select (screen [row, col], 0-based), release to copy.
   // `top` is the output row the view was frozen at when the drag began.
   type Cell = [number, number]
-  let sel: { a: Cell; b: Cell; top: number } | null = null
+  // Nothing is highlighted (or copied) until `shown`: once a drag leaves the pressed cell, or
+  // right away for a double-click (word) or triple-click (line), which also ignore drags.
+  let sel: { a: Cell; b: Cell; top: number; shown: boolean; fixed?: boolean } | null = null
+  // The last click and how many came in a row on the same cell, for double/triple-clicks.
+  let lastClick: { at: Cell; time: number; count: number } | null = null
   // The first output row on screen in the last frame.
   let shownTop = 0
   // The selection's ends in reading order.
@@ -286,20 +338,37 @@ export function createTui(
     if (!m) return
     const btn = Number(m[1]) & ~28 // drop the shift/alt/ctrl bits
     const at: Cell = [Number(m[3]) - 1, Number(m[2]) - 1]
-    if (btn === 64 || btn === 65) return scrollBy(btn === 64 ? -3 : 3) // wheel
+    if (btn === 64 || btn === 65) return scrollBy(btn === 64 ? -1 : 1) // wheel: one row per step
     if (m[4] === "M" && btn === 0) {
-      sel = { a: at, b: at, top: shownTop }
+      const now = Date.now()
+      const again =
+        !!lastClick &&
+        now - lastClick.time < 400 &&
+        lastClick.at[0] === at[0] &&
+        lastClick.at[1] === at[1]
+      // A fourth click starts over as a single click.
+      const count = again ? (lastClick!.count % 3) + 1 : 1
+      lastClick = { at, time: now, count }
+      const row = prevFrame[at[0]] ?? ""
+      const len = Bun.stringWidth(cells(row, 0, Infinity).trimEnd())
+      const span =
+        count === 2 ? wordAt(row, at[1]) : count === 3 && len ? ([0, len - 1] as const) : null
+      sel = span
+        ? { a: [at[0], span[0]], b: [at[0], span[1]], top: shownTop, shown: true, fixed: true }
+        : { a: at, b: at, top: shownTop, shown: false }
       return render()
     }
     if (!sel) return
-    if (m[4] === "M" && btn === 32) {
+    if (m[4] === "M" && btn === 32 && !sel.fixed) {
+      if (!sel.shown && at[0] === sel.a[0] && at[1] === sel.a[1]) return
       sel.b = at
+      sel.shown = true
       return render()
     }
     if (m[4] === "m") {
       const [[r0, c0], [r1, c1]] = selRange(sel)
       // A plain click (no drag) copies nothing.
-      if (r0 !== r1 || c0 !== c1) {
+      if (sel.shown) {
         const rows: string[] = []
         for (let r = r0; r <= r1; r++)
           rows.push(
@@ -319,7 +388,9 @@ export function createTui(
     let li = 0
     let ci = cursor
     while (li < lines.length - 1 && ci > [...lines[li]!].length) ci -= [...lines[li++]!].length + 1
-    const [r, c] = locate(lines[li]!, ci)
+    // The completion shown after the last line can change how that line wraps.
+    const g = li === lines.length - 1 ? ghost() : ""
+    const [r, c] = locate(lines[li]! + (g && dim(g)), ci)
     return [preRows() + lines.slice(0, li).reduce((n, l) => n + wrapRows(l).rows.length, 0) + r, c]
   }
 
@@ -362,7 +433,10 @@ export function createTui(
   function update(fn: () => void, added: string[] = []) {
     const before = input
     fn()
-    if (input !== before) remapImages(before, input, added)
+    if (input !== before) {
+      remapImages(before, input, added)
+      edited()
+    }
     render()
   }
 
@@ -420,6 +494,7 @@ export function createTui(
   function setMode(m: typeof mode) {
     mode = m
     out.write(`${ESC}${m === "insert" ? 6 : 2} q`)
+    render() // the completion shows only in insert mode
   }
 
   function deleteLine() {
@@ -451,6 +526,8 @@ export function createTui(
     if (s === "\x03") return onExit()
     // Tab: accept the suggestion and keep typing after it.
     if (s === "\t") {
+      const g = ghost()
+      if (g) return insertText(g)
       if (input || !suggestion) return
       const text = suggestion
       update(() => {
@@ -478,6 +555,26 @@ export function createTui(
         // dd: delete the cursor's line, landing on the start of the line that takes its place.
         // Other motions after d aren't supported yet, so they just cancel it.
         if (s === "d") update(deleteLine)
+        // dw: delete to the start of the next word. Like vim, it stops at the end of the line
+        // rather than joining the next one.
+        if (s === "w") {
+          const a = [...input]
+          if (a[cursor] === undefined || a[cursor] === "\n") return
+          let end = cursor
+          const k = charClass(a[cursor])
+          if (k !== 0) while (end < a.length && a[end] !== "\n" && charClass(a[end]) === k) end++
+          while (end < a.length && a[end] !== "\n" && charClass(a[end]) === 0) end++
+          update(() => {
+            a.splice(cursor, end - cursor)
+            if (
+              (a[cursor] === undefined || a[cursor] === "\n") &&
+              cursor > 0 &&
+              a[cursor - 1] !== "\n"
+            )
+              cursor--
+            input = a.join("")
+          })
+        }
         return
       }
       // f{char} / F{char}: jump to the next / previous occurrence of char on the current line.
@@ -552,7 +649,7 @@ export function createTui(
       // or a run of other non-blank chars; it crosses lines, and an empty line counts as a word.
       if (s === "b") {
         const a = [...input]
-        const cls = (c = "") => (/\s/.test(c) ? 0 : /[\p{L}\p{N}_]/u.test(c) ? 1 : 2)
+        const cls = charClass
         let i = Math.max(0, cursor - 1)
         while (i > 0 && cls(a[i]) === 0 && !(a[i] === "\n" && a[i - 1] === "\n")) i--
         if (cls(a[i]) !== 0) while (i > 0 && cls(a[i - 1]) === cls(a[i])) i--
@@ -769,6 +866,13 @@ export function createTui(
       })
     },
     // Set the suggested next message; it shows whenever the input is empty.
+    // Set the suggested rest of `forInput`; ignored if the input has changed since.
+    setCompletion(forInput: string, text: string) {
+      if (forInput !== input) return
+      update(() => {
+        completion = { for: forInput, text }
+      })
+    },
     setSuggestion(text: string) {
       if (suggestion === text) return
       update(() => {

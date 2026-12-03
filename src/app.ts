@@ -3,7 +3,7 @@ import { startAgent } from "./agent"
 import { displayName } from "./tools"
 import { createTui } from "./tui"
 import { createMarkdown } from "./markdown"
-import { suggest } from "./suggest"
+import { complete, suggest } from "./suggest"
 import { loadLast, loadState, RELOAD_CODE, saveLast, saveState, type Ev } from "./reload"
 
 const md = createMarkdown()
@@ -69,6 +69,11 @@ const tui = createTui(
     agent.interrupt().catch(() => {
       interrupted = false
     })
+  },
+  // Typing paused: suggest the rest of the message (the tui drops it if the input changed since).
+  async (typed) => {
+    const rest = await complete(turns(), typed)
+    if (rest) tui.setCompletion(typed, rest)
   },
 )
 
