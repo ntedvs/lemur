@@ -7,7 +7,7 @@ import { createMarkdown } from "./tui/markdown"
 // Background colors for user messages, tool calls, and notices ("Interrupted", "Reloaded").
 const USER_BG = 17 // 256-color palette: dark blue
 const TOOL_BG = 22 // dark green
-const NOTICE_BG = "51;41;63" // #33293f dark purple
+const NOTICE_BG = "48;43;55" // #302b37 muted dark purple
 
 // A tool call's input in one short line: its command or path.
 function summarize(input: Record<string, unknown>) {

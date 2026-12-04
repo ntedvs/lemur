@@ -5,31 +5,17 @@ import { sdkEnv } from "./agent"
 // Keep the prompt bounded: long sessions send only their most recent part.
 const MAX_CHARS = 50_000
 
-const SUGGEST_SYSTEM = `You predict the next message the user will send in a chat with their coding agent.
-The user is the human: they give instructions, ask questions, and react to the agent's work.
-The agent is the AI that answers and does the work. You get the conversation so far.
-
-Write the user's next message, as the user, in their voice: for example a follow-up request,
-a question about what the agent just did, or a reaction to it. Never write as the agent: no
-reporting on work done, no offering to do things, no asking the user how something turned out.
-
-Your reply is put into the user's input box as-is, ready to send, so reply with only that
-message: no quotes, labels, preamble, alternatives, or notes about it. Plain text, no markdown.
-Write it the way they write (length, tone, casing, punctuation) without describing how they
-write. Keep it to the point: plain and direct, the way someone actually types to get work
-done. No cute or catchy phrasing, jokes, enthusiasm, or filler. Usually a few words to one
-short line; never longer than the user's own messages tend to be. Don't be redundant: don't
-repeat what the conversation already says or restate the agent's words back. If the agent
-just asked a question, answer it the way a person would, as briefly as it allows: "yes", not
-"yes, I want you to build it".
-
-Always suggest something: if you're unsure, give the most likely short reply.`
+const SUGGEST_SYSTEM = `You predict the user's next message in a chat with their coding agent.
+Reply with only that message, written as the user, in their style. Never write as the agent:
+no reporting work, offering to do things, or asking how something went. It goes straight into
+their input box, so no quotes, labels, or notes. Keep it short and plain: usually a few
+words. If the agent just asked something, answer it briefly. Always suggest something.`
 
 function transcript(turns: Turn[]) {
   const t = turns
     .map((t) => `${t.role === "user" ? "User" : "Agent"}: ${t.text.trim()}`)
     .join("\n\n")
-  return t.length > MAX_CHARS ? "…" + t.slice(-MAX_CHARS) : t
+  return t.length > MAX_CHARS ? "..." + t.slice(-MAX_CHARS) : t
 }
 
 // Ask the latest Haiku for the user's likely next message; undefined if it fails or has none.
