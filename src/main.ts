@@ -4,6 +4,16 @@ import { RELOAD_CODE } from "./session"
 
 // Supervisor: run the app as a child so /reload can restart it with fresh code.
 // The child writes its state (session id, render log) to stateFile before exiting with RELOAD_CODE.
+const argv = process.argv.slice(2)
+if (argv.includes("-h") || argv.includes("--help")) {
+  console.log(`Usage: lemur [options]
+
+  -c, --continue  Continue the latest session here
+  -r, --resume    Pick a session to resume
+  -h, --help      Show this help`)
+  process.exit(0)
+}
+
 if (process.env.LEMUR_WORKER) {
   await import("./app")
 } else {
@@ -14,7 +24,7 @@ if (process.env.LEMUR_WORKER) {
       .catch(() => {})
   await clear()
   while (true) {
-    const child = Bun.spawn([process.execPath, import.meta.path, ...process.argv.slice(2)], {
+    const child = Bun.spawn([process.execPath, import.meta.path, ...argv], {
       stdio: ["inherit", "inherit", "inherit"],
       env: { ...process.env, LEMUR_WORKER: "1", LEMUR_STATE_FILE: stateFile },
     })
