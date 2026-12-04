@@ -25,7 +25,7 @@ function buildSystemPrompt() {
     : basePrompt
 }
 
-export const effort = (process.env.LEMUR_EFFORT || "medium") as EffortLevel
+export const effort: EffortLevel = "medium"
 
 // The environment for the SDK's Claude Code process: without ANTHROPIC_API_KEY, so it uses the
 // claude.ai login rather than API billing.

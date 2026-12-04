@@ -1,17 +1,18 @@
 import { effort, startAgent } from "./agent/agent"
 import { suggest } from "./agent/suggest"
 import { append, toEvents, turns, type Ev } from "./events"
-import { loadLast, loadReload, RELOAD_CODE, saveLast, saveReload } from "./session"
+import { pickSession } from "./resume"
+import { listSessions, loadReload, RELOAD_CODE, saveReload, saveSession } from "./session"
 import { formatStatus, type Status } from "./status"
 import { createTranscript } from "./transcript"
 import { createTui } from "./tui"
 
-// A /reload restores its own state; otherwise `-c` continues the latest session in this directory.
-const resume = process.argv.slice(2).some((a) => a === "-c" || a === "--continue")
-const reloaded = await loadReload()
-const prev = reloaded ?? (resume ? await loadLast() : undefined)
-let sessionId = prev?.sessionId
-const agent = startAgent(sessionId)
+// Keep the supervisor's variables from commands lemur runs, so a nested lemur starts its own.
+delete process.env.LEMUR_WORKER
+delete process.env.LEMUR_STATE_FILE
+
+const args = process.argv.slice(2)
+const has = (...flags: string[]) => args.some((a) => flags.includes(a))
 
 // Everything shown so far, so /reload and `-c` can redraw it.
 const log: Ev[] = []
@@ -32,7 +33,7 @@ const tui = createTui({
   onSubmit: submit,
   async onExit() {
     tui.stop()
-    await saveLast({ sessionId, log })
+    await saveSession({ id, sessionId, log })
     // Full-screen mode took the transcript with it; point at how to get it back.
     if (sessionId) console.log("Session saved. Resume with: lemur -c")
     agent.close()
@@ -46,6 +47,20 @@ const tui = createTui({
 })
 const render = createTranscript(tui)
 
+// A /reload restores its own state; otherwise `-c` continues the latest session in this
+// directory, and `-r` picks one.
+const reloaded = await loadReload()
+const prev =
+  reloaded ??
+  (has("-c", "--continue")
+    ? (await listSessions())[0]
+    : has("-r", "--resume")
+      ? await pickSession(tui)
+      : undefined)
+const id = prev?.id ?? crypto.randomUUID()
+let sessionId = prev?.sessionId
+const agent = startAgent(sessionId)
+
 function emit(ev: Ev) {
   render(ev)
   append(log, ev)
@@ -53,7 +68,7 @@ function emit(ev: Ev) {
 
 async function reload() {
   tui.stop()
-  await saveReload({ sessionId, log })
+  await saveReload({ id, sessionId, log })
   agent.close()
   process.exit(RELOAD_CODE)
 }
@@ -109,6 +124,6 @@ for await (const msg of agent.messages) {
     }
     void refreshStatus()
     // Checkpoint after each turn so `-c` works even if lemur is killed.
-    await saveLast({ sessionId, log })
+    await saveSession({ id, sessionId, log })
   }
 }

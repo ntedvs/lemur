@@ -27,6 +27,19 @@ export async function suggest(turns: Turn[]) {
   return text?.trim() || undefined
 }
 
+const SUMMARY_SYSTEM = `You title coding sessions for a list the user picks from to resume one.
+Reply with only the title: a few plain words, lowercase, no quotes or ending period, saying
+what the session worked on. Prefer the main task over side questions.`
+
+// A short title for a session; undefined if it fails.
+export async function summarize(turns: Turn[]) {
+  const text = await ask(
+    SUMMARY_SYSTEM,
+    `<conversation>\n${transcript(turns)}\n</conversation>\n\nThe session's title:`,
+  )
+  return text?.trim().split("\n")[0] || undefined
+}
+
 // One Haiku reply to `prompt`; undefined if it fails.
 async function ask(system: string, prompt: string) {
   const q = query({
