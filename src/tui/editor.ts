@@ -235,8 +235,6 @@ export function createEditor() {
     get images() {
       return images
     },
-    // In insert mode with the cursor after the last char, where typing extends the message.
-    atEnd: () => mode === "insert" && cursor === [...text].length,
     // Handle one key. Returns true when Escape in normal mode asks to interrupt the running turn.
     key(k: string): boolean {
       if (k === "\x1b") return escape()
@@ -246,19 +244,24 @@ export function createEditor() {
     },
     // Insert at the cursor; `added` are the images for new tags in `s`.
     insert,
-    // Replace everything, with the cursor at the end, ready to keep typing.
-    replace(s: string) {
-      set(s, [...s].length)
+    // Replace everything, with the cursor at the end, ready to keep typing; `imgs` are the
+    // images for the tags in `s`.
+    replace(s: string, imgs: Attached = []) {
+      text = s
+      images = imgs
+      cursor = [...s].length
       mode = "insert"
     },
     // Take the message to send, clearing the input: `text` as typed (shown in the conversation)
-    // and `sent` with image tags expanded to their paths. Undefined when there's nothing to send.
+    // `sent` with image tags expanded to their paths, and the images of the tags in `text`.
+    // Undefined when there's nothing to send.
     submit() {
       const typed = text.trim()
       if (!typed) return
       const sent = replaceTags(text, images, (p) => `[Image: ${p}]`).trim()
+      const imgs = images
       set("", 0)
-      return { text: typed, sent }
+      return { text: typed, sent, images: imgs }
     },
   }
 }

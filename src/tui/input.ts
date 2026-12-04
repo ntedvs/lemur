@@ -17,6 +17,9 @@ type Handlers = {
   scroll: (rows: number) => void
 }
 
+// Option+Enter, as decoded from kitty CSI-u or xterm modifyOtherKeys.
+export const QUEUE = "\x1b\r"
+
 // Map modified-key escape sequences to plain keys.
 // Shift+Enter arrives as kitty CSI-u (ESC[13;2u), xterm modifyOtherKeys (ESC[27;2;13~),
 // or ESC+CR (terminals configured to send that); all become "\n".
@@ -28,7 +31,7 @@ export function decode(t: string): string | undefined {
   else if ((m = t.match(/^\x1b\[27;(\d+);(\d+)~$/))) [cp, mod] = [Number(m[2]), m[1]]
   else return
   const mods = Number(mod ?? 1) - 1 // bit 1 shift, 2 alt, 4 ctrl
-  if (cp === 13) return mods & 1 ? "\n" : "\r"
+  if (cp === 13) return mods & 1 ? "\n" : mods & 2 ? QUEUE : "\r"
   // With kitty's disambiguate mode on, Ctrl+letter also comes as CSI-u; turn it back into a control char.
   if (mods & 4 && cp >= 97 && cp <= 122) return String.fromCharCode(cp & 0x1f)
   if (!mods) return String.fromCodePoint(cp)

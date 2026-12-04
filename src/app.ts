@@ -1,5 +1,5 @@
 import { effort, startAgent } from "./agent/agent"
-import { complete, suggest } from "./agent/suggest"
+import { suggest } from "./agent/suggest"
 import { append, toEvents, turns, type Ev } from "./events"
 import { loadLast, loadReload, RELOAD_CODE, saveLast, saveReload } from "./session"
 import { formatStatus, type Status } from "./status"
@@ -20,14 +20,16 @@ let interrupted = false
 // Counts suggestion requests, so one that finishes after the next message is sent is dropped.
 let suggestion = 0
 
+function submit(text: string, sent: string) {
+  if (text === "/reload") return void reload()
+  emit({ k: "user", text })
+  suggestion++
+  tui.setWorking(true)
+  agent.send(sent)
+}
+
 const tui = createTui({
-  onSubmit(text, sent) {
-    if (text === "/reload") return void reload()
-    emit({ k: "user", text })
-    suggestion++
-    tui.setWorking(true)
-    agent.send(sent)
-  },
+  onSubmit: submit,
   async onExit() {
     tui.stop()
     await saveLast({ sessionId, log })
@@ -40,10 +42,6 @@ const tui = createTui({
     if (interrupted) return
     interrupted = true
     agent.interrupt().catch(() => (interrupted = false))
-  },
-  async onPause(typed) {
-    const rest = await complete(turns(log), typed)
-    if (rest) tui.setCompletion(typed, rest)
   },
 })
 const render = createTranscript(tui)
@@ -100,9 +98,15 @@ for await (const msg of agent.messages) {
   for (const ev of toEvents(msg))
     emit(ev.k === "error" && interrupted ? { k: "error", subtype: "interrupted" } : ev)
   if (msg.type === "result") {
-    tui.setWorking(false)
+    // A stopped or failed turn hands the queue back to the input instead of sending it.
+    if (interrupted || msg.subtype !== "success") tui.unqueue()
+    const next = tui.dequeue()
     interrupted = false
-    void suggestNext()
+    if (next) submit(next.text, next.sent)
+    else {
+      tui.setWorking(false)
+      void suggestNext()
+    }
     void refreshStatus()
     // Checkpoint after each turn so `-c` works even if lemur is killed.
     await saveLast({ sessionId, log })

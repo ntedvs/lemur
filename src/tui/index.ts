@@ -1,7 +1,7 @@
-import { pastedImages, replaceTags, TAG } from "../images"
+import { pastedImages, replaceTags, TAG, type Attached } from "../images"
 import { dim, ESC, fg } from "./ansi"
 import { createEditor } from "./editor"
-import { createInput, type Mouse } from "./input"
+import { createInput, QUEUE, type Mouse } from "./input"
 import type { Markdown } from "./markdown"
 import { copy, createSelection } from "./selection"
 import { locate, screenRows, wrapRows } from "./wrap"
@@ -9,24 +9,16 @@ import { locate, screenRows, wrapRows } from "./wrap"
 const out = process.stdout
 const width = () => out.columns || 80
 
-// Typing paused this long asks for a completion of the message.
-const PAUSE_MS = 500
-
-const SPINNER = [..."▘▝▗▖"]
-const SPINNER_MS = 200
-
 type Callbacks = {
   // `text` is what was typed (shown in the conversation); `sent` has image tags expanded to their paths.
   onSubmit: (text: string, sent: string) => void
   onExit: () => void
   // Escape in normal mode while working.
   onInterrupt: () => void
-  // Typing paused with the cursor at the end of `input`; answer with setCompletion.
-  onPause: (input: string) => void
 }
 
 // Full-screen terminal UI: the conversation's output, with the input box pinned below it.
-export function createTui({ onSubmit, onExit, onInterrupt, onPause }: Callbacks) {
+export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
   const editor = createEditor()
   const selection = createSelection()
 
@@ -52,34 +44,33 @@ export function createTui({ onSubmit, onExit, onInterrupt, onPause }: Callbacks)
   // The input box's extras.
   let status = ""
   let working = false
-  let spinFrame = 0
-  let spinTimer: ReturnType<typeof setInterval> | undefined
   // Suggested next message, shown dimmed while the input is empty; Tab accepts it.
   let suggestion = ""
-  // Suggested rest of the message being typed, shown dimmed after the cursor while the input
-  // is still what it was made for and the cursor is at its end; Tab accepts it.
-  let completion: { for: string; text: string } | null = null
-  let pauseTimer: ReturnType<typeof setTimeout> | undefined
+  // Messages to send once the running turn ends, oldest first; shown dimmed above the input.
+  const queue: { text: string; sent: string; images: Attached }[] = []
 
-  const ghost = () =>
-    completion && completion.for === editor.text && editor.atEnd() ? completion.text : ""
+  // Rows above the input: a blank line (unless the output already ends with one), queued
+  // messages, and the rule (with "Working" label).
+  function aboveRows() {
+    const w = width()
+    const label = working ? "── Working " : ""
+    const rows = partial || !lastBlank ? [""] : []
+    for (const q of queue) for (const l of q.text.split("\n")) rows.push(...screenRows(dim(l), w))
+    rows.push(dim(label + "─".repeat(Math.max(0, w - Bun.stringWidth(label)))))
+    return rows
+  }
 
-  // Rows above the input: a blank line (unless the output already ends with one) and the rule.
-  const preRows = () => (partial || !lastBlank ? 2 : 1)
+  const preRows = () => aboveRows().length
 
-  // The input box as screen rows: blank line, rule (with "Working" label), input, rule, status.
+  // The input box as screen rows: the rows above the input, input, rule, status.
   function boxRows() {
     const w = width()
-    const label = working ? `── Working ${SPINNER[spinFrame]} ` : ""
-    const rows = preRows() === 2 ? [""] : []
-    rows.push(dim(label + "─".repeat(Math.max(0, w - Bun.stringWidth(label)))))
-    if (!editor.text && suggestion)
+    const rows = aboveRows()
+    if (!editor.text && suggestion && !queue.length)
       for (const l of suggestion.split("\n")) rows.push(...screenRows(dim(l), w))
     else {
       // Attached images' tags are colored, so they read as attachments rather than typed text.
       const lines = replaceTags(editor.text, editor.images, () => fg(75)(TAG)).split("\n")
-      const g = ghost()
-      if (g) lines[lines.length - 1] += dim(g)
       for (const l of lines) rows.push(...screenRows(l, w))
     }
     rows.push(dim("─".repeat(w)), ...screenRows(dim(status), w))
@@ -93,9 +84,7 @@ export function createTui({ onSubmit, onExit, onInterrupt, onPause }: Callbacks)
     let li = 0
     let ci = editor.cursor
     while (li < lines.length - 1 && ci > [...lines[li]!].length) ci -= [...lines[li++]!].length + 1
-    // The completion shown after the last line can change how that line wraps.
-    const g = li === lines.length - 1 ? ghost() : ""
-    const [r, c] = locate(lines[li]! + (g && dim(g)), ci, w)
+    const [r, c] = locate(lines[li]!, ci, w)
     const above = lines.slice(0, li).reduce((n, l) => n + wrapRows(l, w).rows.length, 0)
     return [preRows() + above + r, c]
   }
@@ -163,19 +152,10 @@ export function createTui({ onSubmit, onExit, onInterrupt, onPause }: Callbacks)
   // Cursor shape shows the vim mode: bar in insert, block in normal.
   const showMode = () => out.write(`${ESC}${editor.mode === "insert" ? 6 : 2} q`)
 
-  // Run an editor action, then react to what changed: a new input drops the old completion and
-  // waits for the next pause; a new mode changes the cursor shape.
+  // Run an editor action, then redraw; a new mode changes the cursor shape.
   function edit<T>(fn: () => T): T {
-    const { text, mode } = editor
+    const { mode } = editor
     const result = fn()
-    if (editor.text !== text) {
-      completion = null
-      clearTimeout(pauseTimer)
-      if (editor.text.trim()) {
-        pauseTimer = setTimeout(() => editor.atEnd() && onPause(editor.text), PAUSE_MS)
-        pauseTimer.unref()
-      }
-    }
     if (editor.mode !== mode) showMode()
     render()
     return result
@@ -183,14 +163,17 @@ export function createTui({ onSubmit, onExit, onInterrupt, onPause }: Callbacks)
 
   function key(k: string) {
     if (k === "\x03") return onExit()
-    // Tab accepts the completion, or the suggestion into an empty input.
+    // Tab accepts the suggestion into an empty input.
     if (k === "\t") {
-      const g = ghost()
-      if (g) return edit(() => editor.insert(g))
       if (!editor.text && suggestion) edit(() => editor.replace(suggestion))
       return
     }
-    if (k === "\r") {
+    if (k === QUEUE && working) {
+      const msg = edit(() => editor.submit())
+      if (msg) queue.push(msg)
+      return render()
+    }
+    if (k === "\r" || k === QUEUE) {
       const msg = edit(() => editor.submit())
       if (!msg) return
       suggestion = ""
@@ -301,31 +284,32 @@ export function createTui({ onSubmit, onExit, onInterrupt, onPause }: Callbacks)
     setWorking(on: boolean) {
       if (working === on) return
       working = on
-      clearInterval(spinTimer)
-      spinFrame = 0
-      if (on) {
-        spinTimer = setInterval(() => {
-          spinFrame = (spinFrame + 1) % SPINNER.length
-          render()
-        }, SPINNER_MS)
-        spinTimer.unref()
-      }
       render()
     },
-    // Set the suggested next message; it shows whenever the input is empty.
+    // Take the oldest queued message, if any.
+    dequeue() {
+      const q = queue.shift()
+      render()
+      return q && { text: q.text, sent: q.sent }
+    },
+    // Move all queued messages into the input, ahead of whatever is typed there.
+    unqueue() {
+      if (!queue.length) return
+      const parts = [...queue, { text: editor.text, images: editor.images }].filter((p) => p.text)
+      editor.replace(
+        parts.map((p) => p.text).join("\n\n"),
+        parts.flatMap((p) => p.images),
+      )
+      queue.length = 0
+      render()
+    },
+    // Set the suggested next message; it shows whenever the input is empty and nothing is queued.
     setSuggestion(text: string) {
       if (suggestion === text) return
       suggestion = text
       render()
     },
-    // Set the suggested rest of `input`; ignored if the input has changed since.
-    setCompletion(input: string, text: string) {
-      if (input !== editor.text) return
-      completion = { for: input, text }
-      render()
-    },
     stop() {
-      clearInterval(spinTimer)
       restore()
       process.stdin.off("data", onData)
       process.stdin.setRawMode(false)

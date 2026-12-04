@@ -7,7 +7,7 @@ import {
 import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import basePrompt from "./system.md" with { type: "text" }
-import { server, toolNames } from "./tools"
+import { killRunning, server, toolNames } from "./tools"
 
 // The user's global instructions, ~/.config/lemur/AGENTS.md, appended to the system prompt if present.
 function userInstructions() {
@@ -78,9 +78,15 @@ export function startAgent(resume?: string) {
       wake?.()
       wake = null
     },
-    close: () => q.close(),
+    close: () => {
+      killRunning()
+      q.close()
+    },
     // Stop the current turn; the SDK still ends it with a result message.
-    interrupt: () => q.interrupt(),
+    interrupt: () => {
+      killRunning()
+      return q.interrupt()
+    },
     // Current context window usage (percentage) and model, from the last response's usage.
     context: () => q.getContextUsage({ detail: "summary" }),
     // Percentage of the claude.ai five-hour usage window used, or undefined when not available.

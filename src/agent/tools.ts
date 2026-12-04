@@ -1,5 +1,7 @@
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk"
-import { resolve } from "node:path"
+import { mkdirSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import { z } from "zod"
 
 const MAX_OUTPUT = 30_000
@@ -119,23 +121,102 @@ const write = tool(
   },
 )
 
+const DEFAULT_TIMEOUT = 120
+const MAX_TIMEOUT = 600
+
+// Running bash commands, each killed (with its whole process group) on interrupt.
+const running = new Map<number, () => void>()
+
+export function killRunning() {
+  for (const kill of running.values()) kill()
+}
+
+const killGroup = (pid: number) => {
+  try {
+    process.kill(-pid, "SIGKILL")
+  } catch {}
+}
+
+// Background commands, killed when lemur exits.
+const backgroundPids = new Set<number>()
+process.on("exit", () => {
+  for (const pid of backgroundPids) killGroup(pid)
+})
+
+const LOG_DIR = join(tmpdir(), "lemur-bg")
+const shellQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`
+
+async function startBackground(command: string) {
+  mkdirSync(LOG_DIR, { recursive: true })
+  const log = join(LOG_DIR, `${crypto.randomUUID().slice(0, 8)}.log`)
+  const proc = Bun.spawn(["bash", "-c", `exec >${shellQuote(log)} 2>&1\n${command}`], {
+    stdout: "ignore",
+    stderr: "ignore",
+    stdin: "ignore",
+    detached: true,
+  })
+  backgroundPids.add(proc.pid)
+  proc.exited.then(() => backgroundPids.delete(proc.pid))
+  const exited = await Promise.race([proc.exited, Bun.sleep(1000).then(() => undefined)])
+  const file = Bun.file(log)
+  const head = (await file.exists()) ? truncate(await file.text()) : ""
+  if (exited !== undefined)
+    return text(`${head}\n[exited right away with code ${exited}. Log: ${log}]`, exited !== 0)
+  return text(
+    `${head}\n[running in background, pid ${proc.pid}. Log: ${log}. Read the log to check on it; stop it with \`kill -- -${proc.pid}\`. It is killed when lemur exits.]`,
+  )
+}
+
 const bash = tool(
   "bash",
-  "Run a bash command in the working directory. Returns combined stdout and stderr plus the exit code. Don't use it to edit files (sed -i, heredocs, scripts that write files); use write.",
-  { command: z.string() },
-  async ({ command }) => {
+  `Run a bash command in the working directory. Returns combined stdout and stderr plus the exit code. Commands are killed after \`timeout\` seconds (default ${DEFAULT_TIMEOUT}, max ${MAX_TIMEOUT}). For servers, watchers, and other long-running processes, pass \`background: true\` instead of using \`&\`: it returns right away with the pid and a log file path. Don't use it to edit files (sed -i, heredocs, scripts that write files); use write.`,
+  {
+    command: z.string(),
+    timeout: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_TIMEOUT)
+      .optional()
+      .describe(`Seconds before the command is killed (default ${DEFAULT_TIMEOUT})`),
+    background: z
+      .boolean()
+      .optional()
+      .describe("Run in the background and return right away with the pid and log path"),
+  },
+  async ({ command, timeout = DEFAULT_TIMEOUT, background }) => {
+    if (background) return startBackground(command)
     const proc = Bun.spawn(["bash", "-c", command], {
       stdout: "pipe",
       stderr: "pipe",
       stdin: "ignore",
+      detached: true,
     })
-    const [out, err, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ])
-    const output = truncate([out, err].filter(Boolean).join("\n"))
-    return text(`${output}\n[exit code ${code}]`, code !== 0)
+    let stopped: "timeout" | "interrupt" | undefined
+    const stop = (why: "timeout" | "interrupt") => {
+      stopped ??= why
+      killGroup(proc.pid)
+    }
+    running.set(proc.pid, () => stop("interrupt"))
+    const timer = setTimeout(() => stop("timeout"), timeout * 1000)
+    try {
+      const [out, err, code] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ])
+      const output = truncate([out, err].filter(Boolean).join("\n"))
+      if (stopped === "timeout")
+        return text(
+          `${output}\n[killed after ${timeout}s timeout. For long-running processes, pass background: true.]`,
+          true,
+        )
+      if (stopped === "interrupt") return text(`${output}\n[killed: interrupted by user]`, true)
+      return text(`${output}\n[exit code ${code}]`, code !== 0)
+    } finally {
+      clearTimeout(timer)
+      running.delete(proc.pid)
+    }
   },
 )
 
