@@ -1,6 +1,7 @@
 import {
   query,
   type EffortLevel,
+  type McpServerConfig,
   type SDKMessage,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk"
@@ -15,6 +16,24 @@ function userInstructions() {
     return readFileSync(`${homedir()}/.config/lemur/AGENTS.md`, "utf8").trim()
   } catch {
     return ""
+  }
+}
+
+// Extra MCP servers from ~/.config/lemur/mcp.json, listed under a top-level "servers" key.
+export function userMcpServers(): Record<string, McpServerConfig> {
+  let raw: string
+  try {
+    raw = readFileSync(`${homedir()}/.config/lemur/mcp.json`, "utf8")
+  } catch {
+    return {}
+  }
+  try {
+    const servers = JSON.parse(raw)?.servers ?? {}
+    delete servers.lemur
+    return servers
+  } catch (e) {
+    process.stderr.write(`lemur: ignoring ~/.config/lemur/mcp.json: ${(e as Error).message}\n`)
+    return {}
   }
 }
 
@@ -47,6 +66,7 @@ export function startAgent(resume?: string) {
     }
   }
 
+  const extraServers = userMcpServers()
   const q = query({
     prompt: input(),
     options: {
@@ -56,8 +76,8 @@ export function startAgent(resume?: string) {
       effort,
       systemPrompt: buildSystemPrompt(),
       tools: [],
-      allowedTools: toolNames,
-      mcpServers: { lemur: server },
+      allowedTools: [...toolNames, ...Object.keys(extraServers).map((n) => `mcp__${n}`)],
+      mcpServers: { ...extraServers, lemur: server },
       permissionMode: "bypassPermissions",
       allowDangerouslySkipPermissions: true,
       includePartialMessages: true,
