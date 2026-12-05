@@ -84,6 +84,8 @@ export function createTranscript(tui: Tui) {
         return
       case "reloaded":
         return block("Reloaded", NOTICE_BG)
+      case "notice":
+        return block(ev.text, NOTICE_BG)
       case "error":
         if (ev.subtype === "interrupted") return block("Interrupted", NOTICE_BG)
         return line(`error: ${ev.subtype}`)

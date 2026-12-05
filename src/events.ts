@@ -12,6 +12,7 @@ export type Ev =
   | { k: "final"; id: string; content: Part[] }
   | { k: "error"; subtype: string }
   | { k: "reloaded" }
+  | { k: "notice"; text: string }
 
 // A finished assistant message's content: its text, and the tools it called.
 type Part = { text: string } | { tool: string; input: Record<string, unknown> }
@@ -46,6 +47,18 @@ export function append(log: Ev[], ev: Ev) {
   const last = log.at(-1)
   if ((ev.k === "text" || ev.k === "thinking") && last?.k === ev.k) last.text += ev.text
   else log.push({ ...ev })
+}
+
+// The text of the agent's last text block, if any.
+export function lastReply(log: Ev[]) {
+  const i = log.findLastIndex((ev) => ev.k === "start" && ev.block === "text")
+  if (i < 0) return undefined
+  let text = ""
+  for (const ev of log.slice(i + 1)) {
+    if (ev.k === "text") text += ev.text
+    else if (ev.k === "stop") break
+  }
+  return text.trim() || undefined
 }
 
 export type Turn = { role: "user" | "assistant"; text: string }

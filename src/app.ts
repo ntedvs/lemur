@@ -1,11 +1,12 @@
 import { effort, startAgent } from "./agent/agent"
 import { suggest } from "./agent/suggest"
-import { append, toEvents, turns, type Ev } from "./events"
+import { append, lastReply, toEvents, turns, type Ev } from "./events"
 import { pickSession } from "./resume"
 import { listSessions, loadReload, RELOAD_CODE, saveReload, saveSession } from "./session"
 import { formatStatus, type Status } from "./status"
 import { createTranscript } from "./transcript"
 import { createTui } from "./tui"
+import { copy } from "./tui/selection"
 
 // Keep the supervisor's variables from commands lemur runs, so a nested lemur starts its own.
 delete process.env.LEMUR_WORKER
@@ -23,6 +24,7 @@ let suggestion = 0
 
 function submit(text: string, sent: string) {
   if (text === "/reload") return void reload()
+  if (text === "/copy") return copyReply()
   emit({ k: "user", text })
   suggestion++
   tui.setWorking(true)
@@ -64,6 +66,12 @@ const agent = startAgent(sessionId)
 function emit(ev: Ev) {
   render(ev)
   append(log, ev)
+}
+
+function copyReply() {
+  const text = lastReply(log)
+  if (text) copy(text)
+  render({ k: "notice", text: text ? "Copied" : "Nothing to copy" })
 }
 
 async function reload() {
