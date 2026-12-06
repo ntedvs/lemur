@@ -79,8 +79,8 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
 
   const typing = () => !!question && question.index === question.q.options.length
 
-  // The question's label column: wide enough for every option's label and "Type".
-  const TYPE_LABEL = "Type"
+  // The question's label column: wide enough for every option's label and "Other".
+  const TYPE_LABEL = "Other"
   const labelWidth = (q: Question) =>
     Math.max(...[...q.options.map((o) => o.label), TYPE_LABEL].map((l) => Bun.stringWidth(l)))
   // Where the input's text starts: after the label column while a question is open.
@@ -97,7 +97,9 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
     optionAt = []
     if (question) {
       if (queue.length) rows.push("")
+      rows.push(dim("─".repeat(w)))
       for (const l of question.q.question.split("\n")) rows.push(...screenRows(bold(l), w))
+      rows.push("")
       const lw = labelWidth(question.q)
       question.q.options.forEach((o, i) => {
         const pad = " ".repeat(lw - Bun.stringWidth(o.label))
