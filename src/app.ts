@@ -6,6 +6,7 @@ import { listSessions, loadReload, RELOAD_CODE, saveReload, saveSession } from "
 import { formatStatus, type Status } from "./status"
 import { createTranscript } from "./transcript"
 import { createTui } from "./tui"
+import { programStatus } from "./tui/program-status"
 import { copy } from "./tui/selection"
 
 // Keep the supervisor's variables from commands lemur runs, so a nested lemur starts its own.
@@ -28,6 +29,7 @@ function submit(text: string, sent: string) {
   emit({ k: "user", text })
   suggestion++
   tui.setWorking(true)
+  programStatus("working", text)
   agent.send(sent)
 }
 
@@ -35,6 +37,7 @@ const tui = createTui({
   onSubmit: submit,
   async onExit() {
     tui.stop()
+    programStatus("clear")
     await saveSession({ id, sessionId, log })
     // Full-screen mode took the transcript with it; point at how to get it back.
     if (sessionId) console.log("Session saved. Resume with: lemur -c")
@@ -124,10 +127,14 @@ for await (const msg of agent.messages) {
     // A stopped or failed turn hands the queue back to the input instead of sending it.
     if (interrupted || msg.subtype !== "success") tui.unqueue()
     const next = tui.dequeue()
+    const interruptedTurn = interrupted
     interrupted = false
     if (next) submit(next.text, next.sent)
     else {
       tui.setWorking(false)
+      if (interruptedTurn) programStatus("idle")
+      else if (msg.subtype !== "success") programStatus("error", "Agent run failed")
+      else programStatus("done", lastReply(log) ?? "Finished")
       void suggestNext()
     }
     void refreshStatus()
