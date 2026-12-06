@@ -1,5 +1,6 @@
+import type { Answer, Question } from "../agent/tools"
 import { pastedImages, replaceTags, TAG, type Attached } from "../images"
-import { dim, ESC, fg } from "./ansi"
+import { bold, dim, ESC, fg, tint } from "./ansi"
 import { createEditor } from "./editor"
 import { createInput, QUEUE, type Mouse } from "./input"
 import type { Markdown } from "./markdown"
@@ -62,13 +63,52 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
     done: (i?: number) => void
   } | null = null
 
+  // A question from the agent, shown in place of the input: its options, then a row to type an
+  // answer in. `index` is the highlighted row; the typing row's is the number of options.
+  // `draft` is what was in the input before.
+  let question: {
+    q: Question
+    index: number
+    draft: { text: string; images: Attached }
+    done: (a: Answer) => void
+  } | null = null
+  // Which option each row of the box shows, and the screen row of the box's first row, as of the
+  // last frame, so a click can pick an option.
+  let optionAt: (number | undefined)[] = []
+  let boxOffset = 0
+
+  const typing = () => !!question && question.index === question.q.options.length
+
+  // The question's label column: wide enough for every option's label and "Type".
+  const TYPE_LABEL = "Type"
+  const labelWidth = (q: Question) =>
+    Math.max(...[...q.options.map((o) => o.label), TYPE_LABEL].map((l) => Bun.stringWidth(l)))
+  // Where the input's text starts: after the label column while a question is open.
+  const indent = () => (question ? labelWidth(question.q) + 1 : 0)
+
   // Rows above the input: a blank line (unless the output already ends with one), queued
-  // messages, and the rule (with "Working" label).
+  // messages, and the rule (with "Working" label); or, with a question, the question and its
+  // options and no rule.
   function aboveRows() {
     const w = width()
     const label = working ? "── Working " : ""
     const rows = partial || !lastBlank ? [""] : []
     for (const q of queue) for (const l of q.text.split("\n")) rows.push(...screenRows(dim(l), w))
+    optionAt = []
+    if (question) {
+      if (queue.length) rows.push("")
+      for (const l of question.q.question.split("\n")) rows.push(...screenRows(bold(l), w))
+      const lw = labelWidth(question.q)
+      question.q.options.forEach((o, i) => {
+        const pad = " ".repeat(lw - Bun.stringWidth(o.label))
+        const text = o.description ? `${o.label}${pad} ${dim(o.description)}` : o.label
+        for (const r of screenRows(text, w)) {
+          optionAt[rows.length] = i
+          rows.push(i === question!.index ? tint(r, PICK_BG) : r)
+        }
+      })
+      return rows
+    }
     rows.push(dim(label + "─".repeat(Math.max(0, w - Bun.stringWidth(label)))))
     return rows
   }
@@ -79,12 +119,28 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
   function boxRows() {
     const w = width()
     const rows = aboveRows()
-    if (!editor.text && suggestion && !queue.length)
-      for (const l of suggestion.split("\n")) rows.push(...screenRows(dim(l), w))
+    const input: string[] = []
+    if (question) {
+      // The answer being typed, in the description column of the "Type" row.
+      const ind = indent()
+      const lines = replaceTags(editor.text, editor.images, () => fg(75)(TAG)).split("\n")
+      const wrapped = lines.flatMap((l) => {
+        const r = screenRows(l, Math.max(1, w - ind))
+        return r.length ? r : [""]
+      })
+      wrapped.forEach((r, i) =>
+        input.push((i === 0 ? TYPE_LABEL.padEnd(ind) : " ".repeat(ind)) + r),
+      )
+    } else if (!editor.text && suggestion && !queue.length)
+      for (const l of suggestion.split("\n")) input.push(...screenRows(dim(l), w))
     else {
       // Attached images' tags are colored, so they read as attachments rather than typed text.
       const lines = replaceTags(editor.text, editor.images, () => fg(75)(TAG)).split("\n")
-      for (const l of lines) rows.push(...screenRows(l, w))
+      for (const l of lines) input.push(...screenRows(l, w))
+    }
+    for (const r of input) {
+      if (question) optionAt[rows.length] = question.q.options.length
+      rows.push(typing() ? tint(r, PICK_BG) : r)
     }
     rows.push(dim("─".repeat(w)), ...screenRows(dim(status), w))
     return rows
@@ -92,14 +148,15 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
 
   // [row within the box, column] of the cursor.
   function cursorPos(): [number, number] {
-    const w = width()
+    const ind = indent()
+    const w = Math.max(1, width() - ind)
     const lines = editor.text.split("\n")
     let li = 0
     let ci = editor.cursor
     while (li < lines.length - 1 && ci > [...lines[li]!].length) ci -= [...lines[li++]!].length + 1
     const [r, c] = locate(lines[li]!, ci, w)
     const above = lines.slice(0, li).reduce((n, l) => n + wrapRows(l, w).rows.length, 0)
-    return [preRows() + above + r, c]
+    return [preRows() + above + r, c + ind]
   }
 
   // All output as screen rows: finished lines, then whatever is still coming in.
@@ -123,8 +180,8 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
   function render() {
     if (picker) return renderPicker(picker)
     const H = out.rows || 24
-    const box = boxRows()
     const [cr, cc] = cursorPos()
+    const box = boxRows()
     // A box taller than the screen shows its bottom, or as far up as keeps the cursor visible.
     const boxStart = box.length > H ? Math.min(box.length - H, cr) : 0
     const boxHeight = Math.min(box.length, H)
@@ -141,6 +198,7 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
       ...view,
       ...box.slice(boxStart, boxStart + boxHeight),
     ]
+    boxOffset = area - boxStart
     selection.paint(frame)
     draw(frame, area + cr - boxStart, cc)
   }
@@ -175,7 +233,7 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
     }
     for (let r = 0; r < frame.length; r++)
       if (frame[r] !== prevFrame[r]) s += `${ESC}${r + 1};1H${ESC}0m${ESC}2K${frame[r]}${ESC}0m`
-    s += picker ? `${ESC}?25l` : `${ESC}${row + 1};${col + 1}H${ESC}?25h`
+    s += picker || (question && !typing()) ? `${ESC}?25l` : `${ESC}${row + 1};${col + 1}H${ESC}?25h`
     out.write(`${ESC}?2026h${s}${ESC}?2026l`)
     prevFrame = frame
   }
@@ -219,11 +277,35 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
     if (k === "g" || k === "G") return pickMove(k === "g" ? 0 : p.items.length - 1)
   }
 
+  // Up / Down move the question's highlight, or else scroll the output.
+  function arrow(n: number) {
+    if (!question) return scrollBy(n)
+    const len = question.q.options.length + 1
+    question.index = (((question.index + n) % len) + len) % len
+    render()
+  }
+
+  // Answer the open question with the highlighted row: an option, or what's typed.
+  function answer(q: NonNullable<typeof question>) {
+    if (!typing()) return q.done({ choice: q.q.options[q.index]!.label })
+    const msg = editor.submit()
+    if (msg) q.done({ text: msg.sent })
+  }
+
+  // Editing the answer highlights the typing row.
+  function typed(before: string) {
+    if (!question || editor.text === before || typing()) return
+    question.index = question.q.options.length
+    render()
+  }
+
   function key(k: string) {
     if (picker) return pickKey(picker, k)
     if (k === "\x03") return onExit()
+    if (question && (k === "\r" || k === QUEUE)) return answer(question)
     // Tab accepts the suggestion into an empty input.
     if (k === "\t") {
+      if (question) return
       if (!editor.text && suggestion) edit(() => editor.replace(suggestion))
       return
     }
@@ -239,7 +321,9 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
       render()
       return onSubmit(msg.text, msg.sent)
     }
+    const before = editor.text
     if (edit(() => editor.key(k)) && working) onInterrupt()
+    typed(before)
   }
 
   function mouse(m: Mouse) {
@@ -255,6 +339,13 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
       return
     }
     const at: [number, number] = [m.row, m.col]
+    const option = optionAt[m.row - boxOffset]
+    if (question && option !== undefined && !m.release && m.button === 0) {
+      const o = question.q.options[option]
+      if (o) return question.done({ choice: o.label })
+      question.index = option
+      return render()
+    }
     if (!m.release && m.button === 0) {
       selection.press(at, prevFrame[m.row] ?? "", shownTop)
       return render()
@@ -273,7 +364,9 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
   // Pasted image paths (e.g. a dragged-in screenshot) become [Image] tags.
   function paste(text: string) {
     const img = pastedImages(text)
+    const before = editor.text
     edit(() => (img ? editor.insert(img.text, img.paths) : editor.insert(text)))
+    typed(before)
   }
 
   // Append a finished line to the output, never two blank lines in a row.
@@ -310,7 +403,7 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
     }
   }
 
-  const onData = createInput({ key, paste, mouse, scroll: scrollBy })
+  const onData = createInput({ key, paste, mouse, scroll: arrow })
   process.stdin.setRawMode(true)
   process.stdin.resume()
   process.stdin.on("data", onData)
@@ -390,6 +483,30 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
       })
     },
     refresh: render,
+    // Show the agent's question above the input until it's answered (undefined if `signal`
+    // aborts first). Whatever was being typed is set aside and comes back after.
+    ask(q: Question, signal: AbortSignal) {
+      return new Promise<Answer>((resolve) => {
+        const finish = (a: Answer) => {
+          if (question !== current) return
+          question = null
+          signal.removeEventListener("abort", cancel)
+          edit(() => editor.replace(current.draft.text, current.draft.images))
+          resolve(a)
+        }
+        const cancel = () => finish(undefined)
+        const current: NonNullable<typeof question> = {
+          q,
+          index: 0,
+          draft: { text: editor.text, images: editor.images },
+          done: finish,
+        }
+        if (signal.aborted) return resolve(undefined)
+        signal.addEventListener("abort", cancel)
+        question = current
+        edit(() => editor.replace(""))
+      })
+    },
     // Set the suggested next message; it shows whenever the input is empty and nothing is queued.
     setSuggestion(text: string) {
       if (suggestion === text) return

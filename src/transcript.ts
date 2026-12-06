@@ -9,8 +9,9 @@ const USER_BG = 17 // 256-color palette: dark blue
 const TOOL_BG = 22 // dark green
 const NOTICE_BG = "48;43;55" // #302b37 muted dark purple
 
-// A tool call's input in one short line: its command or path.
+// A tool call's input in one short line: its command or path. A question is shown in full.
 function summarize(input: Record<string, unknown>) {
+  if (typeof input.question === "string") return input.question
   const s = String(input.command ?? input.path ?? "").split("\n")[0]!
   return s.length > 80 ? s.slice(0, 77) + "..." : s
 }
@@ -40,6 +41,7 @@ export function createTranscript(tui: Tui) {
   return function render(ev: Ev) {
     switch (ev.k) {
       case "user":
+      case "answer":
         return block(ev.text, USER_BG)
       case "msg":
         streamed.add(ev.id)

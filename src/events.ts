@@ -4,6 +4,7 @@ import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 // replayed after /reload (so old output picks up new styling) and by `lemur -c`.
 export type Ev =
   | { k: "user"; text: string }
+  | { k: "answer"; text: string }
   | { k: "msg"; id: string }
   | { k: "start"; block: string }
   | { k: "text"; text: string }

@@ -129,6 +129,7 @@ const running = new Map<number, () => void>()
 
 export function killRunning() {
   for (const kill of running.values()) kill()
+  asking?.abort()
 }
 
 const killGroup = (pid: number) => {
@@ -220,10 +221,47 @@ const bash = tool(
   },
 )
 
+export type Question = { question: string; options: { label: string; description?: string }[] }
+// What the user picked: an option's label, their own text, or undefined when dismissed.
+export type Answer = { choice: string } | { text: string } | undefined
+
+// Shows a question to the user; set by the app. The signal aborts when the turn is interrupted.
+let asker: ((q: Question, signal: AbortSignal) => Promise<Answer>) | undefined
+export const setAsker = (fn: typeof asker) => (asker = fn)
+let asking: AbortController | undefined
+
+const ask = tool(
+  "ask",
+  "Ask the user a question and wait for the answer. Show 2 to 6 short options to pick from; the user can also type their own answer. Use it only when you're blocked or a choice really matters to the user, never for things you can find out yourself. Ask one question per call. Put the option you recommend first.",
+  {
+    question: z.string().describe("The question, in one or two short sentences"),
+    options: z
+      .array(
+        z.object({
+          label: z.string().describe("A few words"),
+          description: z.string().optional().describe("One short line on what it means"),
+        }),
+      )
+      .min(2)
+      .max(6),
+  },
+  async (q) => {
+    if (!asker || asking) return text("Can't ask right now. Ask in your reply instead.", true)
+    asking = new AbortController()
+    try {
+      const a = await asker(q, asking.signal)
+      if (!a) return text("The user dismissed the question.")
+      return text("choice" in a ? `User chose: ${a.choice}` : `User answered: ${a.text}`)
+    } finally {
+      asking = undefined
+    }
+  },
+)
+
 export const server = createSdkMcpServer({
   name: "lemur",
   version: "0.0.0",
-  tools: [read, write, bash],
+  tools: [read, write, bash, ask],
 })
-export const toolNames = ["read", "write", "bash"].map((n) => `mcp__lemur__${n}`)
+export const toolNames = ["read", "write", "bash", "ask"].map((n) => `mcp__lemur__${n}`)
 export const displayName = (name: string) => name.replace(/^mcp__lemur__/, "")

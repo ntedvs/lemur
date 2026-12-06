@@ -1,5 +1,6 @@
 import { effort, startAgent } from "./agent/agent"
 import { suggest } from "./agent/suggest"
+import { setAsker } from "./agent/tools"
 import { append, lastReply, toEvents, turns, type Ev } from "./events"
 import { pickSession } from "./resume"
 import { listSessions, loadReload, RELOAD_CODE, saveReload, saveSession } from "./session"
@@ -70,6 +71,16 @@ function emit(ev: Ev) {
   render(ev)
   append(log, ev)
 }
+
+setAsker(async (q, signal) => {
+  programStatus("blocked", q.question, "question")
+  const a = await tui.ask(q, signal)
+  if (!a) return
+  const text = "choice" in a ? a.choice : a.text
+  emit({ k: "answer", text })
+  programStatus("working", text)
+  return a
+})
 
 function copyReply() {
   const text = lastReply(log)
