@@ -54,6 +54,10 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
   let suggestion = ""
   // Messages to send once the running turn ends, oldest first; shown dimmed above the input.
   const queue: { text: string; sent: string; images: Attached }[] = []
+  // Sent messages, oldest first, for Up / Down to bring back. `recalled` is how many steps back
+  // the input shows, or 0 when it isn't showing one.
+  const sent: { text: string; images: Attached }[] = []
+  let recalled = 0
 
   // A list to pick from, shown instead of everything else while open. `top` is its first row on screen.
   let picker: {
@@ -279,8 +283,26 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
     if (k === "g" || k === "G") return pickMove(k === "g" ? 0 : p.items.length - 1)
   }
 
-  // Up / Down move the question's highlight, or else scroll the output.
+  // Up / Down step through sent messages while the input is empty or showing one.
+  // Returns false when they should scroll instead.
+  function recall(n: number) {
+    const browsing = recalled > 0 && editor.text === sent[sent.length - recalled]?.text
+    if (!browsing && (editor.text || n > 0 || !sent.length)) return false
+    if (!browsing) recalled = 0
+    recalled = Math.min(sent.length, recalled - n)
+    const m = sent[sent.length - recalled]
+    edit(() => (m ? editor.replace(m.text, m.images) : editor.replace("")))
+    return true
+  }
+
+  function remember(m: { text: string; images: Attached }) {
+    sent.push({ text: m.text, images: m.images })
+    recalled = 0
+  }
+
+  // Up / Down move the question's highlight, or else recall sent messages or scroll the output.
   function arrow(n: number) {
+    if (!question && !picker && recall(n)) return
     if (!question) return scrollBy(n)
     const len = question.q.options.length + 1
     question.index = (((question.index + n) % len) + len) % len
@@ -313,12 +335,16 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
     }
     if (k === QUEUE && working) {
       const msg = edit(() => editor.submit())
-      if (msg) queue.push(msg)
+      if (msg) {
+        queue.push(msg)
+        remember(msg)
+      }
       return render()
     }
     if (k === "\r" || k === QUEUE) {
       const msg = edit(() => editor.submit())
       if (!msg) return
+      remember(msg)
       suggestion = ""
       render()
       return onSubmit(msg.text, msg.sent)
