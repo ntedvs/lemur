@@ -8,13 +8,16 @@ const argv = process.argv.slice(2)
 if (argv.includes("-h") || argv.includes("--help")) {
   console.log(`Usage: lemur [options]
 
+  -x <prompt>     Run headless: no UI, print the reply and exit (reads stdin if no prompt)
   -c, --continue  Continue the latest session here
   -r, --resume    Pick a session to resume
   -h, --help      Show this help`)
   process.exit(0)
 }
 
-if (process.env.LEMUR_WORKER) {
+if (argv.includes("-x")) {
+  await import("./headless")
+} else if (process.env.LEMUR_WORKER) {
   await import("./app")
 } else {
   const stateFile = `${tmpdir()}/lemur-${process.pid}.json`
