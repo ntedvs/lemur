@@ -8,6 +8,42 @@ import { createMarkdown } from "./tui/markdown"
 const USER_BG = 17 // 256-color palette: dark blue
 const TOOL_BG = 22 // dark green
 const NOTICE_BG = "48;43;55" // #302b37 muted dark purple
+const REMOVED_BG = "70;28;32"
+const ADDED_BG = "28;62;36"
+const MAX_DIFF_LINES = 40
+
+type Edit = { old_text?: unknown; new_text?: unknown }
+
+// A write call's changes as tinted rows: removed lines, then added lines, per edit.
+function diff(input: Record<string, unknown>) {
+  const edits: Edit[] = [
+    ...(input.old_text !== undefined ? [input as Edit] : []),
+    ...(Array.isArray(input.edits) ? (input.edits as Edit[]) : []),
+  ]
+  if (!edits.length && typeof input.content === "string")
+    edits.push({ old_text: "", new_text: input.content })
+  const rows: [string, string][] = []
+  for (const e of edits) {
+    const a = String(e.old_text ?? "").split("\n")
+    const b = String(e.new_text ?? "").split("\n")
+    if (a.length === 1 && a[0] === "") a.pop()
+    let start = 0
+    while (start < a.length && start < b.length && a[start] === b[start]) start++
+    let end = 0
+    while (
+      end < a.length - start &&
+      end < b.length - start &&
+      a[a.length - 1 - end] === b[b.length - 1 - end]
+    )
+      end++
+    for (const l of a.slice(start, a.length - end)) rows.push([`- ${l}`, REMOVED_BG])
+    for (const l of b.slice(start, b.length - end)) rows.push([`+ ${l}`, ADDED_BG])
+  }
+  const shown = rows.slice(0, MAX_DIFF_LINES).map(([l, bg]) => tint(l.replaceAll("\t", "  "), bg))
+  if (rows.length > MAX_DIFF_LINES)
+    shown.push(tint(dim(`  ${rows.length - MAX_DIFF_LINES} more lines`), TOOL_BG))
+  return shown.join("\n")
+}
 
 // A tool call's input in one short line: its command or path. A question is shown in full.
 function summarize(input: Record<string, unknown>) {
@@ -28,8 +64,10 @@ export function createTranscript(tui: Tui) {
   let heldNewlines = ""
 
   // A tinted block with a padding row above and below, set off by blank (untinted) lines.
-  function block(text: string, color: number | string) {
-    tui.line(`${gap ? "" : "\n"}${tint(`\n${text}\n`, color)}\n`)
+  // `body` (already tinted) replaces the bottom padding row.
+  function block(text: string, color: number | string, body = "") {
+    const inner = body ? `${tint(`\n${text}`, color)}\n${body}` : tint(`\n${text}\n`, color)
+    tui.line(`${gap ? "" : "\n"}${inner}\n`)
     gap = true
   }
 
@@ -81,7 +119,12 @@ export function createTranscript(tui: Tui) {
       case "final":
         for (const c of ev.content) {
           if ("text" in c && !streamed.has(ev.id)) line(c.text)
-          if ("tool" in c) block(dim(`${displayName(c.tool)} ${summarize(c.input)}`), TOOL_BG)
+          if ("tool" in c)
+            block(
+              dim(`${displayName(c.tool)} ${summarize(c.input)}`),
+              TOOL_BG,
+              displayName(c.tool) === "write" ? diff(c.input) : "",
+            )
         }
         return
       case "reloaded":

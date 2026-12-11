@@ -1,7 +1,7 @@
 import { remapImages, replaceTags, type Attached } from "../images"
 
 // The message input: text plus a cursor, edited with vim-style modes. "insert" types text;
-// "normal" takes motions and edits (h j k l b $ gg G f F ; a i o O x D dd dw dt df).
+// "normal" takes motions and edits (h j k l b 0 ^ $ gg G f F ; a i o O x D dd dw dt df).
 export type Mode = "insert" | "normal"
 
 // Like vim, a word is a run of letters/digits/_ or a run of other non-blank chars:
@@ -161,6 +161,12 @@ export function createEditor() {
         return
       case "G":
         cursor = firstNonBlank(a, a.lastIndexOf("\n") + 1)
+        return
+      case "0":
+        cursor = lineStart(a, cursor)
+        return
+      case "^":
+        cursor = firstNonBlank(a, lineStart(a, cursor))
         return
       case "i":
         mode = "insert"
