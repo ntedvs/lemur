@@ -28,8 +28,10 @@ export async function suggest(turns: Turn[]) {
 }
 
 const SUMMARY_SYSTEM = `You title coding sessions for a list the user picks from to resume one.
-Reply with only the title: a few plain words, lowercase, no quotes or ending period, saying
-what the session worked on. Prefer the main task over side questions.`
+Reply with only the title: one plain line of about 6 to 12 words, lowercase, no quotes or
+ending period. Say what the session worked on specifically enough to tell it apart from
+similar sessions: name the feature, file, or bug, and what was done to it. Prefer the main
+task over side questions.`
 
 // A short title for a session; undefined if it fails.
 export async function summarize(turns: Turn[]) {
