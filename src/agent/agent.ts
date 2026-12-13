@@ -51,6 +51,7 @@ export const effort: EffortLevel = "medium"
 export function sdkEnv() {
   const env = { ...process.env }
   delete env.ANTHROPIC_API_KEY
+  env.ENABLE_CLAUDEAI_MCP_SERVERS = "false"
   return env
 }
 
