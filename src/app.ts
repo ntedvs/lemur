@@ -1,10 +1,18 @@
-import { effort, startAgent } from "./agent/agent"
-import { suggest } from "./agent/suggest"
+import {
+  effort,
+  resolveModel,
+  startAgent,
+  withCarry,
+  type Agent,
+  type AgentOut,
+  type Provider,
+} from "./agent/agent"
+import { formatTurns, suggest } from "./agent/suggest"
 import { setAsker } from "./agent/tools"
-import { append, lastReply, toEvents, turns, type Ev } from "./events"
+import { append, lastReply, turns, type Ev } from "./events"
 import { pickSession } from "./resume"
 import { listSessions, loadReload, RELOAD_CODE, saveReload, saveSession } from "./session"
-import { formatStatus, type Status } from "./status"
+import { formatStatus, modelName, type Status } from "./status"
 import { createTranscript } from "./transcript"
 import { createTui } from "./tui"
 import { programStatus } from "./tui/program-status"
@@ -23,15 +31,26 @@ const log: Ev[] = []
 let interrupted = false
 // Counts suggestion requests, so one that finishes after the next message is sent is dropped.
 let suggestion = 0
+let working = false
 
+const setWorking = (on: boolean) => {
+  working = on
+  tui.setWorking(on)
+}
+
+// Handle a submitted message; true if it went to the agent rather than being a command.
 function submit(text: string, sent: string) {
-  if (text === "/reload") return void reload()
-  if (text === "/copy") return copyReply()
+  if (text === "/reload") return (void reload(), false)
+  if (text === "/copy") return (copyReply(), false)
+  if (text === "/model" || text.startsWith("/model "))
+    return (void switchModel(text.slice(6)), false)
   emit({ k: "user", text })
   suggestion++
-  tui.setWorking(true)
+  setWorking(true)
   programStatus("working", text)
-  agent.send(sent)
+  agent.send(carry ? withCarry(carry, sent) : sent)
+  carry = undefined
+  return true
 }
 
 const tui = createTui({
@@ -39,7 +58,7 @@ const tui = createTui({
   async onExit() {
     tui.stop()
     programStatus("clear")
-    await saveSession({ id, sessionId, log })
+    await saveSession(session())
     // Full-screen mode took the transcript with it; point at how to get it back.
     if (sessionId) console.log("Session saved. Resume with: lemur -c")
     agent.close()
@@ -65,7 +84,11 @@ const prev =
       : undefined)
 const id = prev?.id ?? crypto.randomUUID()
 let sessionId = prev?.sessionId
-const agent = startAgent(sessionId)
+let provider: Provider = prev?.provider ?? (has("--openai") ? "openai" : "claude")
+let model = prev?.model
+let carry = prev?.carry
+let agent = startAgent(provider, model, sessionId)
+const session = () => ({ id, provider, model, sessionId, carry, log })
 
 function emit(ev: Ev) {
   render(ev)
@@ -90,7 +113,7 @@ function copyReply() {
 
 async function reload() {
   tui.stop()
-  await saveReload({ id, sessionId, log })
+  await saveReload(session())
   agent.close()
   process.exit(RELOAD_CODE)
 }
@@ -108,13 +131,41 @@ const showStatus = () => tui.setStatus(formatStatus(status))
 
 // Fetch fresh context and usage numbers; either may be unavailable.
 async function refreshStatus() {
-  const [ctx, usage] = await Promise.allSettled([agent.context(), agent.fiveHourUsage()])
-  if (ctx.status === "fulfilled") {
+  const [ctx, usage] = await Promise.allSettled([agent.context(), agent.usage()])
+  if (ctx.status === "fulfilled" && ctx.value) {
     status.context = ctx.value.percentage
-    status.model ??= ctx.value.model
+    status.model = ctx.value.model
   }
   if (usage.status === "fulfilled") status.usage = usage.value
   showStatus()
+}
+
+// `/model <name>`: switch models. Within a provider the session carries on; another provider
+// starts a new agent session, and the next message hands it the conversation so far.
+async function switchModel(name: string) {
+  name = name.trim()
+  const notice = (text: string) => render({ k: "notice", text })
+  if (!name) {
+    const current = status.model ? modelName(status.model) : "default"
+    return notice(`Model: ${current}. Switch with /model opus, sol, or astra.`)
+  }
+  const choice = resolveModel(name)
+  if (!choice) return notice(`Unknown model: ${name}`)
+  if (choice.provider === provider) await agent.setModel(choice.model)
+  else {
+    if (working) return notice("Stop the current turn before switching provider.")
+    const conversation = turns(log)
+    carry = conversation.length ? formatTurns(conversation) : undefined
+    agent.close()
+    provider = choice.provider
+    sessionId = undefined
+    agent = startAgent(provider, choice.model)
+    void consume(agent)
+  }
+  model = choice.model
+  status.model = choice.model
+  emit({ k: "notice", text: `Switched to ${modelName(choice.model)}` })
+  void refreshStatus()
 }
 
 for (const ev of prev?.log ?? []) emit(ev)
@@ -125,31 +176,45 @@ void refreshStatus()
 // A resumed session gets a suggestion right away, as if its last turn just ended.
 if (prev?.log.length) void suggestNext()
 
-for await (const msg of agent.messages) {
-  if ("session_id" in msg && msg.session_id) sessionId = msg.session_id
-  if (msg.type === "system" && msg.subtype === "init") {
+void consume(agent)
+
+async function consume(a: Agent) {
+  try {
+    for await (const msg of a.messages) {
+      if (a !== agent) return
+      await handle(msg)
+    }
+  } catch (e) {
+    if (a === agent) render({ k: "notice", text: `Agent stopped: ${(e as Error).message}` })
+  }
+}
+
+async function handle(msg: AgentOut) {
+  if (msg.t === "session") sessionId = msg.id
+  else if (msg.t === "init") {
     status.model = msg.model
     if (msg.effort !== undefined) status.effort = msg.effort
     showStatus()
-  }
-  for (const ev of toEvents(msg))
-    emit(ev.k === "error" && interrupted ? { k: "error", subtype: "interrupted" } : ev)
-  if (msg.type === "result") {
+  } else if (msg.t === "ev")
+    emit(msg.ev.k === "error" && interrupted ? { k: "error", subtype: "interrupted" } : msg.ev)
+  else {
     // A stopped or failed turn hands the queue back to the input instead of sending it.
-    if (interrupted || msg.subtype !== "success") tui.unqueue()
-    const next = tui.dequeue()
+    if (interrupted || !msg.ok) tui.unqueue()
     const interruptedTurn = interrupted
     interrupted = false
-    if (next) submit(next.text, next.sent)
-    else {
+    working = false
+    let sent = false
+    for (let next = tui.dequeue(); next && !sent; next = tui.dequeue())
+      sent = submit(next.text, next.sent)
+    if (!sent) {
       tui.setWorking(false)
       if (interruptedTurn) programStatus("idle")
-      else if (msg.subtype !== "success") programStatus("error", "Agent run failed")
+      else if (!msg.ok) programStatus("error", "Agent run failed")
       else programStatus("done", lastReply(log) ?? "Finished")
       void suggestNext()
     }
     void refreshStatus()
     // Checkpoint after each turn so `-c` works even if lemur is killed.
-    await saveSession({ id, sessionId, log })
+    await saveSession(session())
   }
 }

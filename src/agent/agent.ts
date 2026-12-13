@@ -1,14 +1,76 @@
-import {
-  query,
-  type EffortLevel,
-  type McpServerConfig,
-  type SDKMessage,
-  type SDKUserMessage,
-} from "@anthropic-ai/claude-agent-sdk"
+import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk"
 import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
-import basePrompt from "./system.md" with { type: "text" }
-import { killRunning, server, toolNames } from "./tools"
+import type { Ev } from "../events"
+import { startClaude } from "./claude"
+import { startCodex } from "./codex"
+
+export type Provider = "claude" | "openai"
+
+export const effort = "medium"
+
+// What an agent emits, the same for every provider.
+export type AgentOut =
+  | { t: "session"; id: string }
+  | { t: "init"; model: string; effort?: string | null }
+  | { t: "ev"; ev: Ev }
+  | { t: "result"; ok: boolean; text?: string; subtype: string }
+
+export type Agent = {
+  messages: AsyncIterable<AgentOut>
+  send(text: string): void
+  close(): void
+  // Stop the current turn; it still ends with a result.
+  interrupt(): Promise<void>
+  // Context window usage (percentage) and model, when the provider reports it.
+  context(): Promise<{ percentage: number; model: string } | undefined>
+  // Percentage of the plan's usage limit used, when the provider reports it: Claude's five-hour
+  // window, or the fullest of Codex's windows.
+  usage(): Promise<number | undefined>
+  // Use another model of the same provider from the next turn on.
+  setModel(model: string): Promise<void>
+}
+
+export function startAgent(provider: Provider = "claude", model?: string, resume?: string): Agent {
+  return provider === "openai" ? startCodex(model, resume) : startClaude(model, resume)
+}
+
+// A message for an agent that takes over a conversation from another provider.
+export const withCarry = (carry: string, text: string) =>
+  `<previous_conversation>\n${carry}\n</previous_conversation>\n\nThat was this conversation so far, with another model. Continue from it.\n\n${text}`
+
+const CLAUDE_ALIASES = ["opus", "sonnet", "haiku"]
+
+// The models Codex lists for the user's account, from the CLI's cache.
+function codexModels(): string[] {
+  try {
+    const cache = JSON.parse(readFileSync(`${homedir()}/.codex/models_cache.json`, "utf8"))
+    return cache.models
+      .filter((m: { visibility?: string }) => m.visibility !== "hide")
+      .map((m: { slug: string }) => m.slug)
+  } catch {
+    return []
+  }
+}
+
+const version = (slug: string) => (slug.match(/\d+/g) ?? []).map(Number)
+function newer(a: string, b: string) {
+  const [va, vb] = [version(a), version(b)]
+  for (let i = 0; i < Math.max(va.length, vb.length); i++)
+    if ((va[i] ?? 0) !== (vb[i] ?? 0)) return (va[i] ?? 0) > (vb[i] ?? 0) ? a : b
+  return a
+}
+
+// A model by name: a Claude alias ("opus") or id, a Codex model id, or a Codex family ("sol"),
+// which picks its newest model. Undefined when nothing matches.
+export function resolveModel(name: string): { provider: Provider; model: string } | undefined {
+  const n = name.trim().toLowerCase()
+  if (CLAUDE_ALIASES.includes(n) || n.startsWith("claude-")) return { provider: "claude", model: n }
+  const slugs = codexModels()
+  if (slugs.includes(n)) return { provider: "openai", model: n }
+  const family = slugs.filter((s) => s.split("-").includes(n))
+  return family.length ? { provider: "openai", model: family.reduce(newer) } : undefined
+}
 
 // The user's global instructions, ~/.config/lemur/AGENTS.md, appended to the system prompt if present.
 function userInstructions() {
@@ -17,6 +79,11 @@ function userInstructions() {
   } catch {
     return ""
   }
+}
+
+export function buildSystemPrompt(base: string) {
+  const extra = userInstructions()
+  return extra ? `${base}\n\n# User instructions (~/.config/lemur/AGENTS.md)\n\n${extra}\n` : base
 }
 
 // Extra MCP servers from ~/.config/lemur/mcp.json, listed under a top-level "servers" key.
@@ -34,88 +101,5 @@ export function userMcpServers(): Record<string, McpServerConfig> {
   } catch (e) {
     process.stderr.write(`lemur: ignoring ~/.config/lemur/mcp.json: ${(e as Error).message}\n`)
     return {}
-  }
-}
-
-function buildSystemPrompt() {
-  const extra = userInstructions()
-  return extra
-    ? `${basePrompt}\n\n# User instructions (~/.config/lemur/AGENTS.md)\n\n${extra}\n`
-    : basePrompt
-}
-
-export const effort: EffortLevel = "medium"
-
-// The environment for the SDK's Claude Code process: without ANTHROPIC_API_KEY, so it uses the
-// claude.ai login rather than API billing.
-export function sdkEnv() {
-  const env = { ...process.env }
-  delete env.ANTHROPIC_API_KEY
-  env.ENABLE_CLAUDEAI_MCP_SERVERS = "false"
-  return env
-}
-
-// The coding agent: a long-running query fed messages as they're sent.
-export function startAgent(resume?: string) {
-  const pending: SDKUserMessage[] = []
-  let wake: (() => void) | null = null
-
-  async function* input(): AsyncGenerator<SDKUserMessage> {
-    while (true) {
-      while (pending.length) yield pending.shift()!
-      await new Promise<void>((r) => (wake = r))
-    }
-  }
-
-  const extraServers = userMcpServers()
-  const q = query({
-    prompt: input(),
-    options: {
-      model: "opus",
-      // "summarized" streams thinking text; the default may omit it.
-      thinking: { type: "adaptive", display: "summarized" },
-      effort,
-      systemPrompt: buildSystemPrompt(),
-      tools: [],
-      allowedTools: [...toolNames, ...Object.keys(extraServers).map((n) => `mcp__${n}`)],
-      mcpServers: { ...extraServers, lemur: server },
-      permissionMode: "bypassPermissions",
-      allowDangerouslySkipPermissions: true,
-      includePartialMessages: true,
-      settingSources: [],
-      env: sdkEnv(),
-      resume,
-    },
-  })
-
-  return {
-    messages: q as AsyncIterable<SDKMessage>,
-    send(text: string) {
-      pending.push({
-        type: "user",
-        message: { role: "user", content: text },
-        parent_tool_use_id: null,
-      })
-      wake?.()
-      wake = null
-    },
-    close: () => {
-      killRunning()
-      q.close()
-    },
-    // Stop the current turn; the SDK still ends it with a result message.
-    interrupt: () => {
-      killRunning()
-      return q.interrupt()
-    },
-    // Current context window usage (percentage) and model, from the last response's usage.
-    context: () => q.getContextUsage({ detail: "summary" }),
-    // Percentage of the claude.ai five-hour usage window used, or undefined when not available.
-    fiveHourUsage: async () => {
-      const u = await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
-        skipBehaviors: true,
-      })
-      return u.rate_limits?.five_hour?.utilization ?? undefined
-    },
   }
 }

@@ -230,33 +230,37 @@ let asker: ((q: Question, signal: AbortSignal) => Promise<Answer>) | undefined
 export const setAsker = (fn: typeof asker) => (asker = fn)
 let asking: AbortController | undefined
 
-const ask = tool(
-  "ask",
-  "Ask the user a question and wait for the answer. Show 2 to 6 short options to pick from; the user can also type their own answer. Use it only when you're blocked or a choice really matters to the user, never for things you can find out yourself. Ask one question per call. Put the option you recommend first.",
-  {
-    question: z.string().describe("The question, in one or two short sentences"),
-    options: z
-      .array(
-        z.object({
-          label: z.string().describe("A few words"),
-          description: z.string().optional().describe("One short line on what it means"),
-        }),
-      )
-      .min(2)
-      .max(6),
-  },
-  async (q) => {
-    if (!asker || asking) return text("Can't ask right now. Ask in your reply instead.", true)
-    asking = new AbortController()
-    try {
-      const a = await asker(q, asking.signal)
-      if (!a) return text("The user dismissed the question.")
-      return text("choice" in a ? `User chose: ${a.choice}` : `User answered: ${a.text}`)
-    } finally {
-      asking = undefined
-    }
-  },
-)
+export const ASK_DESCRIPTION =
+  "Ask the user a question and wait for the answer. Show 2 to 6 short options to pick from; the user can also type their own answer. Use it only when you're blocked or a choice really matters to the user, never for things you can find out yourself. Ask one question per call. Put the option you recommend first."
+
+const askShape = {
+  question: z.string().describe("The question, in one or two short sentences"),
+  options: z
+    .array(
+      z.object({
+        label: z.string().describe("A few words"),
+        description: z.string().optional().describe("One short line on what it means"),
+      }),
+    )
+    .min(2)
+    .max(6),
+}
+export const askSchema = z.object(askShape)
+
+// Ask the user `q`; the answer as the tool's result text.
+export async function askUser(q: Question) {
+  if (!asker || asking) return text("Can't ask right now. Ask in your reply instead.", true)
+  asking = new AbortController()
+  try {
+    const a = await asker(q, asking.signal)
+    if (!a) return text("The user dismissed the question.")
+    return text("choice" in a ? `User chose: ${a.choice}` : `User answered: ${a.text}`)
+  } finally {
+    asking = undefined
+  }
+}
+
+const ask = tool("ask", ASK_DESCRIPTION, askShape, askUser)
 
 export const server = createSdkMcpServer({
   name: "lemur",

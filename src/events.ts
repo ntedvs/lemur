@@ -1,4 +1,6 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
+import { displayName } from "./agent/tools"
+import { writeRows, type Row } from "./diff"
 
 // Render events: what the transcript shows, as plain data. The session log is a list of them,
 // replayed after /reload (so old output picks up new styling) and by `lemur -c`.
@@ -15,8 +17,9 @@ export type Ev =
   | { k: "reloaded" }
   | { k: "notice"; text: string }
 
-// A finished assistant message's content: its text, and the tools it called.
-type Part = { text: string } | { tool: string; input: Record<string, unknown> }
+// A finished assistant message's content: its text, and the tools it called. A write call keeps
+// its diff, located in the file while it can still be found there.
+type Part = { text: string } | { tool: string; input: Record<string, unknown>; rows?: Row[] }
 
 // The events in an SDK message.
 export function toEvents(msg: SDKMessage): Ev[] {
@@ -34,7 +37,15 @@ export function toEvents(msg: SDKMessage): Ev[] {
       c.type === "text"
         ? [{ text: c.text }]
         : c.type === "tool_use"
-          ? [{ tool: c.name, input: c.input as Record<string, unknown> }]
+          ? [
+              {
+                tool: c.name,
+                input: c.input as Record<string, unknown>,
+                ...(displayName(c.name) === "write"
+                  ? { rows: writeRows(c.input as Record<string, unknown>) }
+                  : {}),
+              },
+            ]
           : [],
     )
     return [{ k: "final", id: msg.message.id, content }]

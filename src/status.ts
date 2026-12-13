@@ -4,8 +4,18 @@ export type Status = { model?: string; effort?: string | null; context?: number;
 
 const capitalize = (s: string) => s[0]!.toUpperCase() + s.slice(1)
 
-// "claude-opus-5-5[1m]" / "claude-opus-5-5-20261101" -> "Opus 5.5"
+// "claude-opus-5-5[1m]" / "claude-opus-5-5-20261101" -> "Opus 5.5", "gpt-6.2-sol" -> "Sol 6.2"
 export function modelName(id: string) {
+  if (id.startsWith("gpt-")) {
+    const parts = id.slice(4).split("-")
+    const isVersion = (p: string) => /^[\d.]+$/.test(p)
+    const name =
+      parts
+        .filter((p) => !isVersion(p))
+        .map(capitalize)
+        .join(" ") || "GPT"
+    return [name, parts.filter(isVersion).join(".")].filter(Boolean).join(" ")
+  }
   const parts = id
     .replace(/\[.*\]$/, "")
     .replace(/^claude-/, "")

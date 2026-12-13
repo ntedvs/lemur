@@ -1,6 +1,6 @@
 import { query } from "@anthropic-ai/claude-agent-sdk"
 import type { Turn } from "../events"
-import { sdkEnv } from "./agent"
+import { sdkEnv } from "./claude"
 
 // Keep the prompt bounded: long sessions send only their most recent part.
 const MAX_CHARS = 50_000
@@ -11,7 +11,7 @@ no reporting work, offering to do things, or asking how something went. It goes 
 their input box, so no quotes, labels, or notes. Keep it short and plain: usually a few
 words. If the agent just asked something, answer it briefly. Always suggest something.`
 
-function transcript(turns: Turn[]) {
+export function formatTurns(turns: Turn[]) {
   const t = turns
     .map((t) => `${t.role === "user" ? "User" : "Agent"}: ${t.text.trim()}`)
     .join("\n\n")
@@ -22,7 +22,7 @@ function transcript(turns: Turn[]) {
 export async function suggest(turns: Turn[]) {
   const text = await ask(
     SUGGEST_SYSTEM,
-    `<conversation>\n${transcript(turns)}\n</conversation>\n\nThe user's next message, written as the user:`,
+    `<conversation>\n${formatTurns(turns)}\n</conversation>\n\nThe user's next message, written as the user:`,
   )
   return text?.trim() || undefined
 }
@@ -37,7 +37,7 @@ task over side questions.`
 export async function summarize(turns: Turn[]) {
   const text = await ask(
     SUMMARY_SYSTEM,
-    `<conversation>\n${transcript(turns)}\n</conversation>\n\nThe session's title:`,
+    `<conversation>\n${formatTurns(turns)}\n</conversation>\n\nThe session's title:`,
   )
   return text?.trim().split("\n")[0] || undefined
 }

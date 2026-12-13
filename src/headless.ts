@@ -1,5 +1,5 @@
-import { startAgent } from "./agent/agent"
-import { append, toEvents, type Ev } from "./events"
+import { startAgent, withCarry } from "./agent/agent"
+import { append, type Ev } from "./events"
 import { listSessions, saveSession } from "./session"
 
 const args = process.argv.slice(2)
@@ -19,22 +19,23 @@ const id = prev?.id ?? crypto.randomUUID()
 let sessionId = prev?.sessionId
 const log: Ev[] = [...(prev?.log ?? []), { k: "user", text: prompt }]
 
-const agent = startAgent(sessionId)
-agent.send(prompt)
+const provider = prev?.provider ?? (args.includes("--openai") ? "openai" : "claude")
+const agent = startAgent(provider, prev?.model, sessionId)
+agent.send(prev?.carry ? withCarry(prev.carry, prompt) : prompt)
 
 let code = 1
 for await (const msg of agent.messages) {
-  if ("session_id" in msg && msg.session_id) sessionId = msg.session_id
-  for (const ev of toEvents(msg)) append(log, ev)
-  if (msg.type === "result") {
-    if (msg.subtype === "success") {
-      process.stdout.write(`${msg.result.trim()}\n`)
+  if (msg.t === "session") sessionId = msg.id
+  else if (msg.t === "ev") append(log, msg.ev)
+  else if (msg.t === "result") {
+    if (msg.ok) {
+      process.stdout.write(`${msg.text?.trim() ?? ""}\n`)
       code = 0
     } else process.stderr.write(`lemur: agent run failed (${msg.subtype})\n`)
     break
   }
 }
 
-await saveSession({ id, sessionId, log })
+await saveSession({ id, provider, model: prev?.model, sessionId, log })
 agent.close()
 process.exit(code)

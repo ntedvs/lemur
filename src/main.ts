@@ -11,6 +11,7 @@ if (argv.includes("-h") || argv.includes("--help")) {
   -x <prompt>     Run headless: no UI, print the reply and exit (reads stdin if no prompt)
   -c, --continue  Continue the latest session here
   -r, --resume    Pick a session to resume
+  --openai        Use OpenAI through Codex and your ChatGPT login
   -h, --help      Show this help`)
   process.exit(0)
 }

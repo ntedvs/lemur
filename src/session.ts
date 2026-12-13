@@ -1,6 +1,7 @@
 import type { BunFile } from "bun"
 import { mkdir, readdir, rename } from "node:fs/promises"
 import { homedir } from "node:os"
+import type { Provider } from "./agent/agent"
 import type { Ev } from "./events"
 
 // Where lemur keeps its files (saved sessions, pasted images): the standard macOS app-data folder.
@@ -9,9 +10,17 @@ export const DATA_DIR = `${homedir()}/Library/Application Support/lemur`
 // The exit code a worker uses to ask the supervisor (main.ts) to restart it.
 export const RELOAD_CODE = 75
 
-// A session: lemur's id for it (its file name), the agent's session id (to resume it), and the
-// transcript's events (to redraw it).
-export type Session = { id: string; sessionId?: string; log: Ev[] }
+// A session: lemur's id for it (its file name), the provider, model and session id (to resume
+// it), and the transcript's events (to redraw it). Older sessions without a provider are Claude's.
+// `carry` is the conversation to hand to a new agent after a switch of provider, until it's sent.
+export type Session = {
+  id: string
+  provider?: Provider
+  model?: string
+  sessionId?: string
+  carry?: string
+  log: Ev[]
+}
 
 const load = async <T>(f: BunFile): Promise<T | undefined> =>
   (await f.exists()) ? f.json() : undefined
