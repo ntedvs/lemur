@@ -1,8 +1,10 @@
 import { query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import { toEvents } from "../events"
 import { buildSystemPrompt, effort, userMcpServers, type Agent, type AgentOut } from "./agent"
+import { delegateTools, MAIN_MODEL } from "./delegate"
+import delegatePrompt from "./delegate.md" with { type: "text" }
 import basePrompt from "./system.md" with { type: "text" }
-import { killRunning, server, toolNames } from "./tools"
+import { killRunning, lemurServer } from "./tools"
 
 // The environment for the SDK's Claude Code process: without ANTHROPIC_API_KEY, so it uses the
 // claude.ai login rather than API billing.
@@ -29,8 +31,10 @@ async function* toOut(messages: AsyncIterable<SDKMessage>): AsyncGenerator<Agent
   }
 }
 
-// The coding agent on Claude: a long-running query fed messages as they're sent.
-export function startClaude(model = "opus", resume?: string): Agent {
+// The coding agent on Claude: a long-running query fed messages as they're sent. With
+// `delegate`, it's the main session of delegate mode and hands bigger work to background tasks.
+export function startClaude(model?: string, resume?: string, delegate = false): Agent {
+  model ??= delegate ? MAIN_MODEL : "opus"
   const pending: SDKUserMessage[] = []
   let wake: (() => void) | null = null
 
@@ -42,6 +46,7 @@ export function startClaude(model = "opus", resume?: string): Agent {
   }
 
   const extraServers = userMcpServers()
+  const tools = lemurServer({ extra: delegate ? delegateTools : [] })
   const q = query({
     prompt: input(),
     options: {
@@ -49,10 +54,10 @@ export function startClaude(model = "opus", resume?: string): Agent {
       // "summarized" streams thinking text; the default may omit it.
       thinking: { type: "adaptive", display: "summarized" },
       effort,
-      systemPrompt: buildSystemPrompt(basePrompt),
+      systemPrompt: buildSystemPrompt(delegate ? `${basePrompt}\n${delegatePrompt}` : basePrompt),
       tools: [],
-      allowedTools: [...toolNames, ...Object.keys(extraServers).map((n) => `mcp__${n}`)],
-      mcpServers: { ...extraServers, lemur: server },
+      allowedTools: [...tools.names, ...Object.keys(extraServers).map((n) => `mcp__${n}`)],
+      mcpServers: { ...extraServers, lemur: tools.server },
       permissionMode: "bypassPermissions",
       allowDangerouslySkipPermissions: true,
       includePartialMessages: true,

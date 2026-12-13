@@ -1,7 +1,7 @@
 import { remapImages, replaceTags, type Attached } from "../images"
 
 // The message input: text plus a cursor, edited with vim-style modes. "insert" types text;
-// "normal" takes motions and edits (h j k l b 0 ^ $ gg G f F ; a i o O x D dd dw dt df).
+// "normal" takes motions and edits (h j k l b 0 ^ $ gg G f F ; a i o O x D dd dw dt df u Ctrl-R).
 export type Mode = "insert" | "normal"
 
 // Like vim, a word is a run of letters/digits/_ or a run of other non-blank chars:
@@ -32,6 +32,36 @@ export function createEditor() {
   let lastFind: { char: string; back: boolean } | undefined
   let images: Attached = []
 
+  // Undo: the state before each change, newest last; redo: the states undone, until a new change.
+  // Like vim, everything typed in one visit to insert mode is one change, so `insertStart` holds
+  // the state from when it began.
+  type Snap = { text: string; cursor: number; images: Attached }
+  const snap = (): Snap => ({ text, cursor, images })
+  let undos: Snap[] = []
+  let redos: Snap[] = []
+  let insertStart: Snap | undefined = snap()
+
+  function record(before: Snap) {
+    undos.push(before)
+    redos = []
+  }
+
+  function resetHistory() {
+    undos = []
+    redos = []
+  }
+
+  // u / Ctrl-R: step back / forward through the changes.
+  function step(from: Snap[], to: Snap[]) {
+    const s = from.pop()
+    if (!s) return
+    to.push(snap())
+    text = s.text
+    images = s.images
+    const a = [...text]
+    cursor = onChar(a, Math.min(s.cursor, a.length))
+  }
+
   function set(next: string, at: number, added?: string[]) {
     images = remapImages(text, next, images, added)
     text = next
@@ -60,6 +90,8 @@ export function createEditor() {
     const cancelled = pending
     pending = ""
     if (mode === "normal") return !cancelled
+    if (insertStart && insertStart.text !== text) record(insertStart)
+    insertStart = undefined
     // Like vim, leaving insert mode steps back onto the last typed char (not past a line start).
     if (cursor > 0 && [...text][cursor - 1] !== "\n") cursor--
     mode = "normal"
@@ -96,7 +128,18 @@ export function createEditor() {
     return onChar(a, i)
   }
 
+  // A normal-mode key, saving the state before it for undo when it changes the text. One that
+  // enters insert mode (o, O) starts the insert's change instead, so both undo together.
   function normalKey(k: string) {
+    if (k === "u" && !pending) return step(undos, redos)
+    if (k === "\x12" && !pending) return step(redos, undos)
+    const before = snap()
+    normalCommand(k)
+    if (mode === "insert") insertStart = before
+    else if (text !== before.text) record(before)
+  }
+
+  function normalCommand(k: string) {
     const a = [...text]
     const op = pending
     pending = ""
@@ -248,8 +291,12 @@ export function createEditor() {
       else normalKey(k)
       return false
     },
-    // Insert at the cursor; `added` are the images for new tags in `s`.
-    insert,
+    // Insert at the cursor; `added` are the images for new tags in `s`. In normal mode (a paste)
+    // it's a change of its own for undo.
+    insert(s: string, added?: string[]) {
+      if (mode === "normal") record(snap())
+      insert(s, added)
+    },
     // Replace everything, with the cursor at the end, ready to keep typing; `imgs` are the
     // images for the tags in `s`.
     replace(s: string, imgs: Attached = []) {
@@ -257,6 +304,8 @@ export function createEditor() {
       images = imgs
       cursor = [...s].length
       mode = "insert"
+      resetHistory()
+      insertStart = snap()
     },
     // Take the message to send, clearing the input: `text` as typed (shown in the conversation)
     // `sent` with image tags expanded to their paths, and the images of the tags in `text`.
@@ -267,6 +316,8 @@ export function createEditor() {
       const sent = replaceTags(text, images, (p) => `[Image: ${p}]`).trim()
       const imgs = images
       set("", 0)
+      resetHistory()
+      insertStart = mode === "insert" ? snap() : undefined
       return { text: typed, sent, images: imgs }
     },
   }

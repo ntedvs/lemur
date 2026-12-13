@@ -1,4 +1,5 @@
 import { startAgent, withCarry } from "./agent/agent"
+import { onTaskEvent, reportMessage, runningTasks } from "./agent/delegate"
 import { append, type Ev } from "./events"
 import { listSessions, saveSession } from "./session"
 
@@ -20,7 +21,22 @@ let sessionId = prev?.sessionId
 const log: Ev[] = [...(prev?.log ?? []), { k: "user", text: prompt }]
 
 const provider = prev?.provider ?? (args.includes("--openai") ? "openai" : "claude")
-const agent = startAgent(provider, prev?.model, sessionId)
+const agent = startAgent(
+  provider,
+  prev?.model,
+  sessionId,
+  args.includes("-d") || args.includes("--delegate"),
+)
+
+// Delegated tasks' reports, sent to the agent one turn at a time until none are left.
+const reports: string[] = []
+let wake: (() => void) | undefined
+onTaskEvent((e) => {
+  if (e.stopped) return
+  reports.push(reportMessage(e))
+  wake?.()
+})
+
 agent.send(prev?.carry ? withCarry(prev.carry, prompt) : prompt)
 
 let code = 1
@@ -28,6 +44,11 @@ for await (const msg of agent.messages) {
   if (msg.t === "session") sessionId = msg.id
   else if (msg.t === "ev") append(log, msg.ev)
   else if (msg.t === "result") {
+    if (msg.ok && (reports.length || runningTasks())) {
+      while (!reports.length) await new Promise<void>((r) => (wake = r))
+      agent.send(reports.shift()!)
+      continue
+    }
     if (msg.ok) {
       process.stdout.write(`${msg.text?.trim() ?? ""}\n`)
       code = 0

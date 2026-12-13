@@ -1,4 +1,4 @@
-import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk"
+import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk"
 import { mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -124,11 +124,18 @@ const write = tool(
 const DEFAULT_TIMEOUT = 120
 const MAX_TIMEOUT = 600
 
-// Running bash commands, each killed (with its whole process group) on interrupt.
-const running = new Map<number, () => void>()
+// A session's running bash commands, each killed (with its whole process group) on interrupt.
+type Running = Map<number, () => void>
+const killAll = (running: Running) => {
+  for (const kill of running.values()) kill()
+}
+
+// The main session's commands; delegated tasks keep their own. All of them die with lemur.
+const mainRunning: Running = new Map()
+const allRunning = new Set<Running>([mainRunning])
 
 export function killRunning() {
-  for (const kill of running.values()) kill()
+  killAll(mainRunning)
   asking?.abort()
 }
 
@@ -142,6 +149,7 @@ const killGroup = (pid: number) => {
 const backgroundPids = new Set<number>()
 process.on("exit", () => {
   for (const pid of backgroundPids) killGroup(pid)
+  for (const running of allRunning) killAll(running)
 })
 
 const LOG_DIR = join(tmpdir(), "lemur-bg")
@@ -168,58 +176,59 @@ async function startBackground(command: string) {
   )
 }
 
-const bash = tool(
-  "bash",
-  `Run a bash command in the working directory. Returns combined stdout and stderr plus the exit code. Commands are killed after \`timeout\` seconds (default ${DEFAULT_TIMEOUT}, max ${MAX_TIMEOUT}). For servers, watchers, and other long-running processes, pass \`background: true\` instead of using \`&\`: it returns right away with the pid and a log file path. Don't use it to edit files (sed -i, heredocs, scripts that write files); use write.`,
-  {
-    command: z.string(),
-    timeout: z
-      .number()
-      .int()
-      .min(1)
-      .max(MAX_TIMEOUT)
-      .optional()
-      .describe(`Seconds before the command is killed (default ${DEFAULT_TIMEOUT})`),
-    background: z
-      .boolean()
-      .optional()
-      .describe("Run in the background and return right away with the pid and log path"),
-  },
-  async ({ command, timeout = DEFAULT_TIMEOUT, background }) => {
-    if (background) return startBackground(command)
-    const proc = Bun.spawn(["bash", "-c", command], {
-      stdout: "pipe",
-      stderr: "pipe",
-      stdin: "ignore",
-      detached: true,
-    })
-    let stopped: "timeout" | "interrupt" | undefined
-    const stop = (why: "timeout" | "interrupt") => {
-      stopped ??= why
-      killGroup(proc.pid)
-    }
-    running.set(proc.pid, () => stop("interrupt"))
-    const timer = setTimeout(() => stop("timeout"), timeout * 1000)
-    try {
-      const [out, err, code] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-        proc.exited,
-      ])
-      const output = truncate([out, err].filter(Boolean).join("\n"))
-      if (stopped === "timeout")
-        return text(
-          `${output}\n[killed after ${timeout}s timeout. For long-running processes, pass background: true.]`,
-          true,
-        )
-      if (stopped === "interrupt") return text(`${output}\n[killed: interrupted by user]`, true)
-      return text(`${output}\n[exit code ${code}]`, code !== 0)
-    } finally {
-      clearTimeout(timer)
-      running.delete(proc.pid)
-    }
-  },
-)
+const makeBash = (running: Running) =>
+  tool(
+    "bash",
+    `Run a bash command in the working directory. Returns combined stdout and stderr plus the exit code. Commands are killed after \`timeout\` seconds (default ${DEFAULT_TIMEOUT}, max ${MAX_TIMEOUT}). For servers, watchers, and other long-running processes, pass \`background: true\` instead of using \`&\`: it returns right away with the pid and a log file path. Don't use it to edit files (sed -i, heredocs, scripts that write files); use write.`,
+    {
+      command: z.string(),
+      timeout: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_TIMEOUT)
+        .optional()
+        .describe(`Seconds before the command is killed (default ${DEFAULT_TIMEOUT})`),
+      background: z
+        .boolean()
+        .optional()
+        .describe("Run in the background and return right away with the pid and log path"),
+    },
+    async ({ command, timeout = DEFAULT_TIMEOUT, background }) => {
+      if (background) return startBackground(command)
+      const proc = Bun.spawn(["bash", "-c", command], {
+        stdout: "pipe",
+        stderr: "pipe",
+        stdin: "ignore",
+        detached: true,
+      })
+      let stopped: "timeout" | "interrupt" | undefined
+      const stop = (why: "timeout" | "interrupt") => {
+        stopped ??= why
+        killGroup(proc.pid)
+      }
+      running.set(proc.pid, () => stop("interrupt"))
+      const timer = setTimeout(() => stop("timeout"), timeout * 1000)
+      try {
+        const [out, err, code] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ])
+        const output = truncate([out, err].filter(Boolean).join("\n"))
+        if (stopped === "timeout")
+          return text(
+            `${output}\n[killed after ${timeout}s timeout. For long-running processes, pass background: true.]`,
+            true,
+          )
+        if (stopped === "interrupt") return text(`${output}\n[killed: interrupted by user]`, true)
+        return text(`${output}\n[exit code ${code}]`, code !== 0)
+      } finally {
+        clearTimeout(timer)
+        running.delete(proc.pid)
+      }
+    },
+  )
 
 export type Question = { question: string; options: { label: string; description?: string }[] }
 // What the user picked: an option's label, their own text, or undefined when dismissed.
@@ -262,10 +271,18 @@ export async function askUser(q: Question) {
 
 const ask = tool("ask", ASK_DESCRIPTION, askShape, askUser)
 
-export const server = createSdkMcpServer({
-  name: "lemur",
-  version: "0.0.0",
-  tools: [read, write, bash, ask],
-})
-export const toolNames = ["read", "write", "bash", "ask"].map((n) => `mcp__lemur__${n}`)
+// A lemur tool server for one query, with the tools' full names. The main session gets `ask`
+// and any `extra` tools; a delegated task (main: false) runs its own commands, so stopping it
+// doesn't touch the main session's and vice versa.
+export function lemurServer({ main = true, extra = [] as SdkMcpToolDefinition<any>[] } = {}) {
+  const running: Running = main ? mainRunning : new Map()
+  allRunning.add(running)
+  const tools = [read, write, makeBash(running), ...(main ? [ask] : []), ...extra]
+  return {
+    server: createSdkMcpServer({ name: "lemur", version: "0.0.0", tools }),
+    names: tools.map((t) => `mcp__lemur__${t.name}`),
+    kill: () => killAll(running),
+  }
+}
+
 export const displayName = (name: string) => name.replace(/^mcp__lemur__/, "")

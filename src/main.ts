@@ -4,7 +4,16 @@ import { RELOAD_CODE } from "./session"
 
 // Supervisor: run the app as a child so /reload can restart it with fresh code.
 // The child writes its state (session id, render log) to stateFile before exiting with RELOAD_CODE.
-const argv = process.argv.slice(2)
+// Combined short flags split apart, so `-dq` means `-d -q`.
+const argv = process.argv.slice(2).flatMap((a) =>
+  /^-[cdqr]{2,}$/.test(a)
+    ? a
+        .slice(1)
+        .split("")
+        .map((c) => `-${c}`)
+    : [a],
+)
+process.argv = [...process.argv.slice(0, 2), ...argv]
 if (argv.includes("-h") || argv.includes("--help")) {
   console.log(`Usage: lemur [options]
 
@@ -12,6 +21,8 @@ if (argv.includes("-h") || argv.includes("--help")) {
   -c, --continue  Continue the latest session here
   -r, --resume    Pick a session to resume
   -q, --quiet     Show only messages: hide thinking, tool calls, and edits
+  -d, --delegate  Talk to a main session that hands work to background tasks:
+                  an Opus orchestrator with Haiku workers, reporting back once
   --openai        Use OpenAI through Codex and your ChatGPT login
   -h, --help      Show this help`)
   process.exit(0)

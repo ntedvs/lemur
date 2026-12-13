@@ -31,8 +31,14 @@ export type Agent = {
   setModel(model: string): Promise<void>
 }
 
-export function startAgent(provider: Provider = "claude", model?: string, resume?: string): Agent {
-  return provider === "openai" ? startCodex(model, resume) : startClaude(model, resume)
+// `delegate` (Claude only) starts the main session of delegate mode.
+export function startAgent(
+  provider: Provider = "claude",
+  model?: string,
+  resume?: string,
+  delegate = false,
+): Agent {
+  return provider === "openai" ? startCodex(model, resume) : startClaude(model, resume, delegate)
 }
 
 // A message for an agent that takes over a conversation from another provider.

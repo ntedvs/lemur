@@ -7,6 +7,7 @@ import {
   type AgentOut,
   type Provider,
 } from "./agent/agent"
+import { onTaskEvent, reportMessage, stopAllTasks } from "./agent/delegate"
 import { formatTurns, suggest } from "./agent/suggest"
 import { setAsker } from "./agent/tools"
 import { append, lastReply, turns, type Ev } from "./events"
@@ -24,6 +25,7 @@ delete process.env.LEMUR_STATE_FILE
 
 const args = process.argv.slice(2)
 const has = (...flags: string[]) => args.some((a) => flags.includes(a))
+const delegate = has("-d", "--delegate")
 
 // Everything shown so far, so /reload and `-c` can redraw it.
 const log: Ev[] = []
@@ -32,6 +34,8 @@ let interrupted = false
 // Counts suggestion requests, so one that finishes after the next message is sent is dropped.
 let suggestion = 0
 let working = false
+// Delegated tasks' reports waiting for the main session's current turn to end.
+const reports: string[] = []
 
 const setWorking = (on: boolean) => {
   working = on
@@ -58,6 +62,7 @@ const tui = createTui({
   async onExit() {
     tui.stop()
     programStatus("clear")
+    stopAllTasks()
     await saveSession(session())
     // Full-screen mode took the transcript with it; point at how to get it back.
     if (sessionId) console.log("Session saved. Resume with: lemur -c")
@@ -87,7 +92,9 @@ let sessionId = prev?.sessionId
 let provider: Provider = prev?.provider ?? (has("--openai") ? "openai" : "claude")
 let model = prev?.model
 let carry = prev?.carry
-let agent = startAgent(provider, model, sessionId)
+if (delegate && provider !== "claude")
+  render({ k: "notice", text: "Delegate mode needs Claude; running without it." })
+let agent = startAgent(provider, model, sessionId, delegate)
 const session = () => ({ id, provider, model, sessionId, carry, log })
 
 function emit(ev: Ev) {
@@ -111,7 +118,21 @@ function copyReply() {
   render({ k: "notice", text: text ? "Copied" : "Nothing to copy" })
 }
 
+// Wake the main session with a finished task's report.
+function sendReport(report: string) {
+  setWorking(true)
+  programStatus("working", "Task report")
+  agent.send(report)
+}
+
+onTaskEvent((e) => {
+  if (e.stopped) return
+  if (working) reports.push(reportMessage(e))
+  else sendReport(reportMessage(e))
+})
+
 async function reload() {
+  stopAllTasks()
   tui.stop()
   await saveReload(session())
   agent.close()
@@ -159,7 +180,7 @@ async function switchModel(name: string) {
     agent.close()
     provider = choice.provider
     sessionId = undefined
-    agent = startAgent(provider, choice.model)
+    agent = startAgent(provider, choice.model, undefined, delegate)
     void consume(agent)
   }
   model = choice.model
@@ -204,6 +225,10 @@ async function handle(msg: AgentOut) {
     interrupted = false
     working = false
     let sent = false
+    if (reports.length && !interruptedTurn) {
+      sendReport(reports.shift()!)
+      sent = true
+    }
     for (let next = tui.dequeue(); next && !sent; next = tui.dequeue())
       sent = submit(next.text, next.sent)
     if (!sent) {
