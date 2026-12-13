@@ -18,7 +18,8 @@ function summarize(input: Record<string, unknown>) {
 }
 
 // Draws events as the conversation's output.
-export function createTranscript(tui: Tui) {
+// `quiet` hides thinking and tool calls, leaving only the conversation's messages.
+export function createTranscript(tui: Tui, quiet = false) {
   const md = createMarkdown()
   // Ids of messages whose text was streamed, so their final copy isn't printed again.
   const streamed = new Set<string>()
@@ -66,6 +67,7 @@ export function createTranscript(tui: Tui) {
       // more thinking follows, leaving spacing to whatever comes next. Dim each line separately
       // so partial-line redraws keep their styling.
       case "thinking": {
+        if (quiet) return
         const t = heldNewlines + ev.text
         heldNewlines = t.match(/\n*$/)![0]
         const shown = t.slice(0, t.length - heldNewlines.length)
@@ -86,7 +88,7 @@ export function createTranscript(tui: Tui) {
       case "final":
         for (const c of ev.content) {
           if ("text" in c && !streamed.has(ev.id)) line(c.text)
-          if ("tool" in c)
+          if ("tool" in c && !quiet)
             block(
               dim(`${displayName(c.tool)} ${summarize(c.input)}`),
               TOOL_BG,

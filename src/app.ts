@@ -70,7 +70,7 @@ const tui = createTui({
     agent.interrupt().catch(() => (interrupted = false))
   },
 })
-const render = createTranscript(tui)
+const render = createTranscript(tui, has("-q", "--quiet"))
 
 // A /reload restores its own state; otherwise `-c` continues the latest session in this
 // directory, and `-r` picks one.
