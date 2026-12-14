@@ -239,7 +239,7 @@ let asker: ((q: Question, signal: AbortSignal) => Promise<Answer>) | undefined
 export const setAsker = (fn: typeof asker) => (asker = fn)
 let asking: AbortController | undefined
 
-export const ASK_DESCRIPTION =
+const ASK_DESCRIPTION =
   "Ask the user a question and wait for the answer. Show 2 to 6 short options to pick from; the user can also type their own answer. Use it only when you're blocked or a choice really matters to the user, never for things you can find out yourself. Ask one question per call. Put the option you recommend first."
 
 const askShape = {
@@ -254,10 +254,8 @@ const askShape = {
     .min(2)
     .max(6),
 }
-export const askSchema = z.object(askShape)
-
 // Ask the user `q`; the answer as the tool's result text.
-export async function askUser(q: Question) {
+async function askUser(q: Question) {
   if (!asker || asking) return text("Can't ask right now. Ask in your reply instead.", true)
   asking = new AbortController()
   try {
@@ -290,7 +288,13 @@ const show = tool(
 export function lemurServer({ main = true, extra = [] as SdkMcpToolDefinition<any>[] } = {}) {
   const running: Running = main ? mainRunning : new Map()
   allRunning.add(running)
-  const tools = [read, write, makeBash(running), ...(main ? [ask, show] : []), ...extra]
+  const tools = [
+    read,
+    write,
+    makeBash(running),
+    ...(main ? [ask, show] : []),
+    ...extra,
+  ] as LemurTool[]
   return {
     tools,
     server: createSdkMcpServer({ name: "lemur", version: "0.0.0", tools }),
@@ -300,3 +304,21 @@ export function lemurServer({ main = true, extra = [] as SdkMcpToolDefinition<an
 }
 
 export const displayName = (name: string) => name.replace(/^mcp__lemur__/, "")
+
+export type LemurTool = SdkMcpToolDefinition<any>
+
+// A tool's input as JSON Schema, for providers that take plain function definitions.
+export const jsonSchema = (t: LemurTool) => z.toJSONSchema(z.object(t.inputSchema))
+
+// Run a tool by name outside the SDK's MCP server, validating its input first.
+export async function runTool(tools: LemurTool[], name: string, args: unknown) {
+  const t = tools.find((t) => t.name === name)
+  if (!t) return text(`Unknown tool: ${name}`, true)
+  const parsed = z.object(t.inputSchema).safeParse(args ?? {})
+  if (!parsed.success) return text(`Invalid input: ${z.prettifyError(parsed.error)}`, true)
+  try {
+    return await t.handler(parsed.data, {})
+  } catch (e) {
+    return text(`Tool failed: ${(e as Error).message}`, true)
+  }
+}

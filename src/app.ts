@@ -92,8 +92,6 @@ let sessionId = prev?.sessionId
 let provider: Provider = prev?.provider ?? (has("--openai") ? "openai" : "claude")
 let model = prev?.model
 let carry = prev?.carry
-if (delegate && provider !== "claude")
-  render({ k: "notice", text: "Delegate mode needs Claude; running without it." })
 let agent = startAgent(provider, model, sessionId, delegate)
 const session = () => ({ id, provider, model, sessionId, carry, log })
 

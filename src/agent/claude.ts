@@ -1,11 +1,9 @@
 import { query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import { toEvents } from "../events"
-import { buildSystemPrompt, effort, userMcpServers, type Agent, type AgentOut } from "./agent"
-import { deepseekKey, deepseekTool, stopDeepseek } from "./deepseek"
-import { delegateTools, MAIN_MODEL } from "./delegate"
-import delegatePrompt from "./delegate.md" with { type: "text" }
-import basePrompt from "./system.md" with { type: "text" }
-import { killRunning, lemurServer } from "./tools"
+import { effort, mainSession, userMcpServers, type Agent, type AgentOut } from "./agent"
+import { stopDeepseek } from "./deepseek"
+import { MAIN_MODEL } from "./delegate"
+import { killRunning } from "./tools"
 
 // The environment for the SDK's Claude Code process: without ANTHROPIC_API_KEY, so it uses the
 // claude.ai login rather than API billing.
@@ -47,9 +45,7 @@ export function startClaude(model?: string, resume?: string, delegate = false): 
   }
 
   const extraServers = userMcpServers()
-  const tools = lemurServer({
-    extra: [...(delegate ? delegateTools : []), ...(deepseekKey() ? [deepseekTool] : [])],
-  })
+  const { tools, prompt } = mainSession(delegate)
   const q = query({
     prompt: input(),
     options: {
@@ -57,7 +53,7 @@ export function startClaude(model?: string, resume?: string, delegate = false): 
       // "summarized" streams thinking text; the default may omit it.
       thinking: { type: "adaptive", display: "summarized" },
       effort,
-      systemPrompt: buildSystemPrompt(delegate ? `${basePrompt}\n${delegatePrompt}` : basePrompt),
+      systemPrompt: prompt,
       tools: [],
       allowedTools: [...tools.names, ...Object.keys(extraServers).map((n) => `mcp__${n}`)],
       mcpServers: { ...extraServers, lemur: tools.server },

@@ -1,12 +1,13 @@
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk"
-import { realpathSync } from "node:fs"
-import { relative } from "node:path"
-import { z } from "zod"
-import type { Row } from "../diff"
-import type { Ev } from "../events"
-import { buildSystemPrompt, effort, userMcpServers, type Agent, type AgentOut } from "./agent"
-import basePrompt from "./codex.md" with { type: "text" }
-import { ASK_DESCRIPTION, askSchema, askUser, killRunning } from "./tools"
+import { readFileSync, writeFileSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
+import { join } from "node:path"
+import { writeRows } from "../diff"
+import type { Ev, Turn } from "../events"
+import { effort, mainSession, userMcpServers, withCarry, type Agent, type AgentOut } from "./agent"
+import { stopDeepseek } from "./deepseek"
+import { formatTurns } from "./suggest"
+import { jsonSchema, killRunning, runTool } from "./tools"
 
 // The Codex CLI from the pinned @openai/codex package, so its app-server protocol matches this file.
 const CODEX = Bun.resolveSync("@openai/codex/bin/codex.js", import.meta.dir)
@@ -34,55 +35,125 @@ function mcpServers(servers: Record<string, McpServerConfig>) {
   return out
 }
 
-// "/bin/zsh -lc 'ls -la'" -> "ls -la"
-function shellCommand(command: string) {
-  const m = command.match(/^\S*\/(?:ba|z)?sh -lc (.*)$/s)
-  if (!m) return command
-  const arg = m[1]!
-  return arg.startsWith("'") && arg.endsWith("'") ? arg.slice(1, -1).replaceAll(`'\\''`, "'") : arg
-}
+// Codex features that add tools or context of their own. All off, so the model sees only lemur's
+// tools and prompt, as on Claude.
+const CODEX_FEATURES_OFF = [
+  "shell_tool",
+  "unified_exec",
+  "apply_patch_freeform",
+  "view_image",
+  "sleep_tool",
+  "code_mode",
+  "code_mode_host",
+  "multi_agent",
+  "multi_agent_v2",
+  "apps",
+  "plugins",
+  "tool_suggest",
+  "image_generation",
+  "goals",
+  "memories",
+  "browser_use",
+  "computer_use",
+  "in_app_browser",
+]
 
-// A path as shown: relative to the working directory when inside it.
-function shownPath(path: string) {
-  const rel = relative(realpathSync(process.cwd()), path)
-  return rel && !rel.startsWith("..") ? rel : path
-}
-
-// A file change's diff as rows: a unified diff, or a new file's whole content.
-function diffRows(diff: string, added: boolean): Row[] {
-  if (added && !diff.startsWith("@@"))
-    return diff
-      .replace(/\n$/, "")
-      .split("\n")
-      .map((text, i) => ({ op: "+", n: i + 1, text }))
-  const rows: Row[] = []
-  let a = 0
-  let b = 0
-  for (const line of diff.split("\n")) {
-    const h = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/)
-    if (h) {
-      if (rows.length) rows.push({ op: "..." })
-      a = Number(h[1])
-      b = Number(h[2])
-    } else if (line.startsWith("-") && !line.startsWith("---"))
-      rows.push({ op: "-", n: a++, text: line.slice(1) })
-    else if (line.startsWith("+") && !line.startsWith("+++"))
-      rows.push({ op: "+", n: b++, text: line.slice(1) })
-    else if (line.startsWith(" ")) {
-      rows.push({ op: " ", n: b++, text: line.slice(1) })
-      a++
+// The Codex model catalog with each model's own tool setup (code mode, sub-agents, apply_patch,
+// web search, skills) turned off. Undefined when Codex hasn't cached a catalog yet.
+function plainCatalog() {
+  try {
+    const cache = JSON.parse(readFileSync(`${homedir()}/.codex/models_cache.json`, "utf8"))
+    for (const m of cache.models) {
+      m.tool_mode = "direct"
+      m.experimental_supported_tools = []
+      m.supports_search_tool = false
+      m.include_skills_usage_instructions = false
+      m.include_plugin_usage_instructions = false
+      m.include_apps_usage_instructions = false
+      delete m.multi_agent_version
+      delete m.apply_patch_tool_type
+      delete m.web_search_tool_type
     }
+    const path = join(tmpdir(), `lemur-codex-models-${process.pid}.json`)
+    writeFileSync(path, JSON.stringify({ models: cache.models }))
+    return path
+  } catch {
+    return undefined
   }
-  return rows
 }
 
-// A message as Codex input: its text, plus the images it references attached.
-function toInput(text: string) {
-  const images = [...text.matchAll(/\[Image: ([^\]]+)\]/g)].map((m) => m[1]!)
-  return [
-    { type: "text", text, text_elements: [] },
-    ...images.map((path) => ({ type: "localImage", path })),
-  ]
+// The MCP servers in the user's own Codex config, turned off: lemur's come from mcp.json.
+function codexOwnServersOff() {
+  try {
+    const config = Bun.TOML.parse(readFileSync(`${homedir()}/.codex/config.toml`, "utf8")) as Json
+    const out: Record<string, Json> = {}
+    for (const [name, s] of Object.entries(config.mcp_servers ?? {}))
+      out[name] = { ...(s as Json), enabled: false }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function codexConfig() {
+  const catalog = plainCatalog()
+  return {
+    web_search: "disabled",
+    include_apply_patch_tool: false,
+    include_permissions_instructions: false,
+    include_apps_instructions: false,
+    include_collaboration_mode_instructions: false,
+    project_doc_max_bytes: 0,
+    skills: { bundled: { enabled: false } },
+    features: Object.fromEntries(CODEX_FEATURES_OFF.map((f) => [f, false])),
+    mcp_servers: { ...codexOwnServersOff(), ...mcpServers(userMcpServers()) },
+    ...(catalog && { model_catalog_json: catalog }),
+  }
+}
+
+// JSON with object keys sorted, to compare values regardless of key order.
+function canonical(v: Json): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`
+  if (v && typeof v === "object")
+    return `{${Object.keys(v)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`)
+      .join(",")}}`
+  return JSON.stringify(v)
+}
+
+// What a thread's prompt and tools are, to compare a thread with the current ones.
+const setup = (base: string, tools: Json[]) =>
+  canonical({
+    base,
+    tools: tools.map((t) => ({
+      name: t.name,
+      description: t.description,
+      inputSchema: t.inputSchema,
+    })),
+  })
+
+// A Codex thread's rollout file: its first line holds the prompt and tools it was started with,
+// which Codex keeps for the thread's whole life.
+function rollout(path: string) {
+  const lines = readFileSync(path, "utf8").split("\n").filter(Boolean)
+  const meta = JSON.parse(lines[0]!).payload
+  const turns: Turn[] = []
+  for (const line of lines) {
+    const p = JSON.parse(line)
+    if (p.type !== "response_item" || p.payload?.type !== "message") continue
+    const role = p.payload.role
+    if (role !== "user" && role !== "assistant") continue
+    const text = (p.payload.content ?? [])
+      .map((c: Json) => c.text ?? "")
+      .join("")
+      .trim()
+    if (text && !/^<(environment_context|turn_aborted)/.test(text)) turns.push({ role, text })
+  }
+  return {
+    setup: setup(meta.base_instructions?.text, meta.dynamic_tools ?? []),
+    turns,
+  }
 }
 
 // A queue read as an async iterable.
@@ -110,8 +181,10 @@ function channel<T>() {
   }
 }
 
-// The coding agent on OpenAI, through `codex app-server` and the user's ChatGPT login.
-export function startCodex(model?: string, resume?: string): Agent {
+// The coding agent on OpenAI, through `codex app-server` and the user's ChatGPT login, with the
+// same tools and prompt as on Claude.
+export function startCodex(model?: string, resume?: string, delegate = false): Agent {
+  const { tools, prompt } = mainSession(delegate)
   const proc = Bun.spawn([process.execPath, CODEX, "app-server"], {
     stdin: "pipe",
     stdout: "pipe",
@@ -140,6 +213,8 @@ export function startCodex(model?: string, resume?: string): Agent {
   // The block being streamed: an agent message's text or a reasoning item's thinking.
   let open: { id: string; kind: "text" | "thinking"; streamed: boolean } | undefined
   let reply = ""
+  // The conversation of a replaced thread, handed to the new one with the next message.
+  let carry: string | undefined
 
   function openBlock(id: string, kind: "text" | "thinking") {
     if (open?.id === id) return
@@ -161,13 +236,15 @@ export function startCodex(model?: string, resume?: string): Agent {
     out.push({ t: "result", ok, subtype, text: ok ? reply : undefined })
     reply = ""
   }
-  const tool = (id: string, tool: string, input: Record<string, unknown>, rows?: Row[]) =>
-    emit({ k: "final", id, content: [{ tool, input, ...(rows && { rows }) }] })
+  const tool = (id: string, tool: string, input: Record<string, unknown>) =>
+    emit({
+      k: "final",
+      id,
+      content: [{ tool, input, ...(tool === "write" && { rows: writeRows(input) }) }],
+    })
 
   function itemStarted(item: Json) {
     if (item.type === "agentMessage") openBlock(item.id, "text")
-    else if (item.type === "commandExecution")
-      tool(item.id, "bash", { command: shellCommand(item.command) })
     else if (item.type === "mcpToolCall")
       tool(item.id, `mcp__${item.server}__${item.tool}`, item.arguments ?? {})
     else if (item.type === "dynamicToolCall") tool(item.id, item.tool, item.arguments ?? {})
@@ -181,16 +258,7 @@ export function startCodex(model?: string, resume?: string): Agent {
       reply = item.text
     } else if (item.type === "reasoning") {
       if (open?.id === item.id) closeBlock()
-    } else if (item.type === "fileChange" && item.status === "completed") {
-      for (const c of item.changes)
-        tool(
-          item.id,
-          "write",
-          { path: shownPath(c.path) },
-          diffRows(c.diff ?? "", c.kind?.type === "add"),
-        )
-    } else if (item.type === "webSearch" && item.query)
-      tool(item.id, "web_search", { query: item.query })
+    }
   }
 
   function delta(itemId: string, kind: "text" | "thinking", text: string) {
@@ -237,18 +305,16 @@ export function startCodex(model?: string, resume?: string): Agent {
   }
 
   async function serverRequest(id: number, method: string, p: Json) {
-    if (method === "item/tool/call" && p.tool === "ask") {
-      const q = askSchema.safeParse(p.arguments)
-      const r = q.success
-        ? await askUser(q.data)
-        : { content: [{ text: `Invalid input: ${z.prettifyError(q.error)}` }], isError: true }
-      return write({
-        id,
-        result: {
-          success: !r.isError,
-          contentItems: [{ type: "inputText", text: r.content[0]!.text }],
-        },
-      })
+    if (method === "item/tool/call") {
+      const r = await runTool(tools.tools, p.tool, p.arguments)
+      const contentItems = r.content.flatMap((c): Json[] =>
+        c.type === "text"
+          ? [{ type: "inputText", text: c.text }]
+          : c.type === "image"
+            ? [{ type: "inputImage", imageUrl: `data:${c.mimeType};base64,${c.data}` }]
+            : [],
+      )
+      return write({ id, result: { success: !r.isError, contentItems } })
     }
     write({ id, error: { code: -32601, message: `lemur doesn't handle ${method}` } })
   }
@@ -289,8 +355,8 @@ export function startCodex(model?: string, resume?: string): Agent {
     cwd: process.cwd(),
     approvalPolicy: "never",
     sandbox: "danger-full-access",
-    developerInstructions: buildSystemPrompt(basePrompt),
-    config: { mcp_servers: mcpServers(userMcpServers()) },
+    baseInstructions: prompt,
+    config: codexConfig(),
   }
   const ready = (async () => {
     await request("initialize", {
@@ -298,19 +364,28 @@ export function startCodex(model?: string, resume?: string): Agent {
       capabilities: { experimentalApi: true, requestAttestation: false },
     })
     write({ method: "initialized" })
-    const r = resume
+    const dynamicTools = tools.tools.map((t) => ({
+      type: "function",
+      name: t.name,
+      description: t.description,
+      inputSchema: jsonSchema(t),
+    }))
+    const start = () => request("thread/start", { ...threadParams, dynamicTools })
+    let r = resume
       ? await request("thread/resume", { threadId: resume, ...threadParams, excludeTurns: true })
-      : await request("thread/start", {
-          ...threadParams,
-          dynamicTools: [
-            {
-              type: "function",
-              name: "ask",
-              description: ASK_DESCRIPTION,
-              inputSchema: z.toJSONSchema(askSchema),
-            },
-          ],
-        })
+      : await start()
+    // A thread started with other tools or another prompt can't be updated, so its conversation
+    // moves to a new thread that has the current ones.
+    if (resume && r.thread.path) {
+      let old: ReturnType<typeof rollout> | undefined
+      try {
+        old = rollout(r.thread.path)
+      } catch {}
+      if (old && old.setup !== setup(prompt, dynamicTools)) {
+        carry = formatTurns(old.turns) || undefined
+        r = await start()
+      }
+    }
     threadId = r.thread.id
     model = r.model
     out.push({ t: "session", id: threadId })
@@ -325,7 +400,8 @@ export function startCodex(model?: string, resume?: string): Agent {
   let sending = Promise.resolve()
   async function deliver(text: string) {
     await ready
-    const input = toInput(text)
+    const input = [{ type: "text", text: carry ? withCarry(carry, text) : text, text_elements: [] }]
+    carry = undefined
     if (turnId)
       try {
         await request("turn/steer", { threadId, expectedTurnId: turnId, input })
@@ -344,11 +420,14 @@ export function startCodex(model?: string, resume?: string): Agent {
     },
     close() {
       closed = true
+      killRunning()
+      stopDeepseek()
       out.end()
       proc.kill()
     },
     async interrupt() {
       killRunning()
+      stopDeepseek()
       if (turnId) await request("turn/interrupt", { threadId, turnId })
     },
     async setModel(m) {

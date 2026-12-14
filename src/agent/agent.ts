@@ -4,6 +4,11 @@ import { homedir } from "node:os"
 import type { Ev } from "../events"
 import { startClaude } from "./claude"
 import { startCodex } from "./codex"
+import { deepseekKey, deepseekTool } from "./deepseek"
+import { delegateTools } from "./delegate"
+import delegatePrompt from "./delegate.md" with { type: "text" }
+import basePrompt from "./system.md" with { type: "text" }
+import { lemurServer } from "./tools"
 
 export type Provider = "claude" | "openai"
 
@@ -31,14 +36,26 @@ export type Agent = {
   setModel(model: string): Promise<void>
 }
 
-// `delegate` (Claude only) starts the main session of delegate mode.
+// The main session's tools and prompt, the same for every provider. `delegate` adds the tools
+// that hand work to background tasks.
+export function mainSession(delegate: boolean) {
+  const tools = lemurServer({
+    extra: [...(delegate ? delegateTools : []), ...(deepseekKey() ? [deepseekTool] : [])],
+  })
+  const prompt = buildSystemPrompt(delegate ? `${basePrompt}\n${delegatePrompt}` : basePrompt)
+  return { tools, prompt }
+}
+
+// `delegate` starts the main session of delegate mode.
 export function startAgent(
   provider: Provider = "claude",
   model?: string,
   resume?: string,
   delegate = false,
 ): Agent {
-  return provider === "openai" ? startCodex(model, resume) : startClaude(model, resume, delegate)
+  return provider === "openai"
+    ? startCodex(model, resume, delegate)
+    : startClaude(model, resume, delegate)
 }
 
 // A message for an agent that takes over a conversation from another provider.
