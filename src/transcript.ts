@@ -1,8 +1,10 @@
+import { resolve } from "node:path"
 import { displayName } from "./agent/tools"
 import { renderDiff, writeRows } from "./diff"
 import type { Ev } from "./events"
 import type { Tui } from "./tui"
 import { dim, tint } from "./tui/ansi"
+import { imageRows } from "./tui/image"
 import { createMarkdown } from "./tui/markdown"
 
 // Background colors for user messages, tool calls, and notices ("Interrupted", "Reloaded").
@@ -96,6 +98,10 @@ export function createTranscript(tui: Tui, quiet = false) {
                 ? renderDiff(c.rows ?? writeRows(c.input), TOOL_BG)
                 : "",
             )
+          if ("tool" in c && displayName(c.tool) === "show" && typeof c.input.path === "string") {
+            const rows = imageRows(resolve(c.input.path), (process.stdout.columns || 80) - 1)
+            if (rows) line(rows.join("\n"))
+          }
         }
         return
       case "reloaded":

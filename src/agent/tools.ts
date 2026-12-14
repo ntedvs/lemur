@@ -271,14 +271,28 @@ export async function askUser(q: Question) {
 
 const ask = tool("ask", ASK_DESCRIPTION, askShape, askUser)
 
+const show = tool(
+  "show",
+  "Show an image file (png, jpg, jpeg, gif, webp) to the user, drawn inline in the conversation. Use it when a picture helps: a screenshot, a chart, a render. It doesn't return the image to you; use read for that.",
+  { path: z.string().describe("Image path, absolute or relative to the working directory") },
+  async ({ path }) => {
+    const file = Bun.file(resolve(path))
+    if (!(await file.exists())) return text(`File not found: ${path}`, true)
+    if (!IMAGE_TYPES[path.split(".").pop()!.toLowerCase()])
+      return text("Not an image (png, jpg, jpeg, gif, webp).", true)
+    return text("Shown to the user.")
+  },
+)
+
 // A lemur tool server for one query, with the tools' full names. The main session gets `ask`
 // and any `extra` tools; a delegated task (main: false) runs its own commands, so stopping it
 // doesn't touch the main session's and vice versa.
 export function lemurServer({ main = true, extra = [] as SdkMcpToolDefinition<any>[] } = {}) {
   const running: Running = main ? mainRunning : new Map()
   allRunning.add(running)
-  const tools = [read, write, makeBash(running), ...(main ? [ask] : []), ...extra]
+  const tools = [read, write, makeBash(running), ...(main ? [ask, show] : []), ...extra]
   return {
+    tools,
     server: createSdkMcpServer({ name: "lemur", version: "0.0.0", tools }),
     names: tools.map((t) => `mcp__lemur__${t.name}`),
     kill: () => killAll(running),

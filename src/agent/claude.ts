@@ -1,6 +1,7 @@
 import { query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import { toEvents } from "../events"
 import { buildSystemPrompt, effort, userMcpServers, type Agent, type AgentOut } from "./agent"
+import { deepseekKey, deepseekTool, stopDeepseek } from "./deepseek"
 import { delegateTools, MAIN_MODEL } from "./delegate"
 import delegatePrompt from "./delegate.md" with { type: "text" }
 import basePrompt from "./system.md" with { type: "text" }
@@ -46,7 +47,9 @@ export function startClaude(model?: string, resume?: string, delegate = false): 
   }
 
   const extraServers = userMcpServers()
-  const tools = lemurServer({ extra: delegate ? delegateTools : [] })
+  const tools = lemurServer({
+    extra: [...(delegate ? delegateTools : []), ...(deepseekKey() ? [deepseekTool] : [])],
+  })
   const q = query({
     prompt: input(),
     options: {
@@ -80,10 +83,12 @@ export function startClaude(model?: string, resume?: string, delegate = false): 
     },
     close: () => {
       killRunning()
+      stopDeepseek()
       q.close()
     },
     interrupt: async () => {
       killRunning()
+      stopDeepseek()
       await q.interrupt()
     },
     setModel: (model) => q.setModel(model),
