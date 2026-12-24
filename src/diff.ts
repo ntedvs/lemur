@@ -53,11 +53,15 @@ function before(file: string, edits: Edit[]) {
 
 // Rows for one edit applied at index `i` of `t`, with nearby unchanged lines when `numbered`.
 function hunk(t: string, i: number, e: Edit, numbered: boolean): Row[] {
-  const lineStart = t.lastIndexOf("\n", i - 1) + 1
+  const lineStart = i ? t.lastIndexOf("\n", i - 1) + 1 : 0
   const end = i + e.old.length
   const lineEnd = t.indexOf("\n", end) === -1 ? t.length : t.indexOf("\n", end)
   const a = t.slice(lineStart, lineEnd).split("\n")
   const b = (t.slice(lineStart, i) + e.new + t.slice(end, lineEnd)).split("\n")
+  if (end === t.length && t.endsWith("\n")) {
+    a.pop()
+    if (b.at(-1) === "") b.pop()
+  }
   let s = 0
   while (s < a.length && s < b.length && a[s] === b[s]) s++
   let k = 0
