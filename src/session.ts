@@ -1,7 +1,7 @@
 import type { BunFile } from "bun"
 import { mkdir, readdir, rename } from "node:fs/promises"
 import { homedir } from "node:os"
-import type { Provider } from "./agent/agent"
+import type { Effort, Provider } from "./agent/agent"
 import type { Ev } from "./events"
 
 // Where lemur keeps its files (saved sessions, pasted images): the standard macOS app-data folder.
@@ -17,6 +17,7 @@ export type Session = {
   id: string
   provider?: Provider
   model?: string
+  effort?: Effort
   sessionId?: string
   carry?: string
   log: Ev[]

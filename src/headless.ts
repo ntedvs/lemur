@@ -26,6 +26,7 @@ const agent = startAgent(
   prev?.model,
   sessionId,
   args.includes("-d") || args.includes("--delegate"),
+  prev?.effort,
 )
 
 // Delegated tasks' reports, sent to the agent one turn at a time until none are left.

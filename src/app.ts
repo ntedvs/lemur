@@ -1,10 +1,12 @@
 import {
-  effort,
+  defaultEffort,
+  efforts,
   resolveModel,
   startAgent,
   withCarry,
   type Agent,
   type AgentOut,
+  type Effort,
   type Provider,
 } from "./agent/agent"
 import { onTaskEvent, reportMessage, stopAllTasks } from "./agent/delegate"
@@ -48,6 +50,10 @@ function submit(text: string, sent: string) {
   if (text === "/copy") return (copyReply(), false)
   if (text === "/model" || text.startsWith("/model "))
     return (void switchModel(text.slice(6)), false)
+  if (text === "/version" || text.startsWith("/version "))
+    return (void switchVersion(text.slice(8)), false)
+  if (text === "/effort" || text.startsWith("/effort "))
+    return (void switchEffort(text.slice(7)), false)
   emit({ k: "user", text })
   suggestion++
   setWorking(true)
@@ -91,9 +97,10 @@ const id = prev?.id ?? crypto.randomUUID()
 let sessionId = prev?.sessionId
 let provider: Provider = prev?.provider ?? (has("--openai") ? "openai" : "claude")
 let model = prev?.model
+let effort: Effort = prev?.effort ?? defaultEffort
 let carry = prev?.carry
-let agent = startAgent(provider, model, sessionId, delegate)
-const session = () => ({ id, provider, model, sessionId, carry, log })
+let agent = startAgent(provider, model, sessionId, delegate, effort)
+const session = () => ({ id, provider, model, effort, sessionId, carry, log })
 
 function emit(ev: Ev) {
   render(ev)
@@ -170,21 +177,64 @@ async function switchModel(name: string) {
   }
   const choice = resolveModel(name)
   if (!choice) return notice(`Unknown model: ${name}`)
-  if (choice.provider === provider) await agent.setModel(choice.model)
-  else {
+  if (choice.provider === provider) {
+    try {
+      await agent.setModel(choice.model)
+    } catch (e) {
+      return notice(`Couldn't switch model: ${(e as Error).message}`)
+    }
+  } else {
     if (working) return notice("Stop the current turn before switching provider.")
     const conversation = turns(log)
     carry = conversation.length ? formatTurns(conversation) : undefined
     agent.close()
     provider = choice.provider
     sessionId = undefined
-    agent = startAgent(provider, choice.model, undefined, delegate)
+    if (provider === "openai" && effort === "max") effort = "xhigh"
+    status.effort = effort
+    status.context = undefined
+    agent = startAgent(provider, choice.model, undefined, delegate, effort)
     void consume(agent)
   }
   model = choice.model
   status.model = choice.model
   emit({ k: "notice", text: `Switched to ${modelName(choice.model)}` })
   void refreshStatus()
+}
+
+// `/version <number>`: switch to another version of the current model, e.g. Opus 5.6 to 5.5.
+// Also takes a model with a version, like `/model`.
+async function switchVersion(version: string) {
+  version = version.trim()
+  const id = status.model ?? model ?? (provider === "claude" ? "opus" : undefined)
+  if (!version || !id) {
+    const current = id ? modelName(id) : "default"
+    return render({
+      k: "notice",
+      text: `Model: ${current}. Switch with /version 5.5 or /version opus 5.5.`,
+    })
+  }
+  const family = modelName(id).replace(/ [\d.]+$/, "")
+  await switchModel(/^[\d.]+$/.test(version) ? `${family} ${version}` : version)
+}
+
+// `/effort <level>`: change the reasoning effort from the next turn on.
+async function switchEffort(level: string) {
+  level = level.trim().toLowerCase()
+  const notice = (text: string) => render({ k: "notice", text })
+  const allowed = efforts.filter((e) => provider === "claude" || e !== "max")
+  if (!level) return notice(`Effort: ${effort}. Switch with /effort ${allowed.join(", ")}.`)
+  if (!allowed.includes(level as Effort))
+    return notice(`Unknown effort: ${level}. Use ${allowed.join(", ")}.`)
+  try {
+    await agent.setEffort(level as Effort)
+  } catch (e) {
+    return notice(`Couldn't change effort: ${(e as Error).message}`)
+  }
+  effort = level as Effort
+  status.effort = effort
+  showStatus()
+  emit({ k: "notice", text: `Effort set to ${effort}` })
 }
 
 for (const ev of prev?.log ?? []) emit(ev)

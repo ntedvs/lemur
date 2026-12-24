@@ -5,11 +5,7 @@ import { sdkEnv } from "./claude"
 // Keep the prompt bounded: long sessions send only their most recent part.
 const MAX_CHARS = 50_000
 
-const SUGGEST_SYSTEM = `You predict the user's next message in a chat with their coding agent.
-Reply with only that message, written as the user, in their style. Never write as the agent:
-no reporting work, offering to do things, or asking how something went. It goes straight into
-their input box, so no quotes, labels, or notes. Keep it short and plain: usually a few
-words. If the agent just asked something, answer it briefly. Always suggest something.`
+const SUGGEST_SYSTEM = `Predict the human user's next message in their own words, under 20 words. Never mimic automatic notifications. If there's no clear follow-up, reply with only NONE. Output only the message. Do not use tools.`
 
 export function formatTurns(turns: Turn[]) {
   const t = turns
@@ -24,7 +20,8 @@ export async function suggest(turns: Turn[]) {
     SUGGEST_SYSTEM,
     `<conversation>\n${formatTurns(turns)}\n</conversation>\n\nThe user's next message, written as the user:`,
   )
-  return text?.trim() || undefined
+  const message = text?.trim()
+  return message && !/^NONE\.?$/i.test(message) ? message : undefined
 }
 
 const SUMMARY_SYSTEM = `You title coding sessions for a list the user picks from to resume one.

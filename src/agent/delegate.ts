@@ -1,6 +1,6 @@
 import { query, tool, type SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
-import { buildSystemPrompt, effort } from "./agent"
+import { buildSystemPrompt, defaultEffort } from "./agent"
 import { sdkEnv } from "./claude"
 import orchestratorPrompt from "./orchestrator.md" with { type: "text" }
 import { displayName, lemurServer } from "./tools"
@@ -69,7 +69,7 @@ function start(brief: string) {
     options: {
       model: ORCHESTRATOR_MODEL,
       thinking: { type: "adaptive" },
-      effort,
+      effort: defaultEffort,
       systemPrompt: buildSystemPrompt(orchestratorPrompt),
       tools: ["Agent"],
       allowedTools: ["Agent", ...tools.names],

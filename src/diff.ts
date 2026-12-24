@@ -9,7 +9,6 @@ export type Row = { op: " " | "-" | "+"; n?: number; text: string } | { op: "...
 type Edit = { old: string; new: string }
 
 const CONTEXT = 2
-const MAX_ROWS = 40
 const REMOVED_BG = "70;28;32"
 const ADDED_BG = "28;62;36"
 const REMOVED_WORD_BG = "125;42;50"
@@ -146,7 +145,7 @@ function words(a: string, b: string): [string, string] {
 
 // Rows as tinted lines. `bg` is the surrounding block's background, used for unchanged lines.
 export function renderDiff(rows: Row[], bg: number | string) {
-  const shown = rows.slice(0, MAX_ROWS)
+  const shown = rows
   const text = shown.map((r) => ("text" in r ? r.text.replaceAll("\t", "  ") : ""))
   for (let i = 0; i < shown.length;) {
     let r = i
@@ -162,6 +161,5 @@ export function renderDiff(rows: Row[], bg: number | string) {
     if (r.op === " ") return tint(dim(text[i]!), bg)
     return tint(text[i]!, r.op === "-" ? REMOVED_BG : ADDED_BG)
   })
-  if (rows.length > MAX_ROWS) out.push(tint(dim(`${rows.length - MAX_ROWS} more lines`), bg))
   return out.join("\n")
 }

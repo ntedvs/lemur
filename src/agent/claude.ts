@@ -1,6 +1,13 @@
 import { query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import { toEvents } from "../events"
-import { effort, mainSession, userMcpServers, type Agent, type AgentOut } from "./agent"
+import {
+  defaultEffort,
+  mainSession,
+  userMcpServers,
+  type Agent,
+  type AgentOut,
+  type Effort,
+} from "./agent"
 import { stopDeepseek } from "./deepseek"
 import { MAIN_MODEL } from "./delegate"
 import { killRunning } from "./tools"
@@ -11,6 +18,7 @@ export function sdkEnv() {
   const env = { ...process.env }
   delete env.ANTHROPIC_API_KEY
   env.ENABLE_CLAUDEAI_MCP_SERVERS = "false"
+  env.ANTHROPIC_DEFAULT_OPUS_MODEL ??= "claude-opus-5-6"
   return env
 }
 
@@ -32,7 +40,12 @@ async function* toOut(messages: AsyncIterable<SDKMessage>): AsyncGenerator<Agent
 
 // The coding agent on Claude: a long-running query fed messages as they're sent. With
 // `delegate`, it's the main session of delegate mode and hands bigger work to background tasks.
-export function startClaude(model?: string, resume?: string, delegate = false): Agent {
+export function startClaude(
+  model?: string,
+  resume?: string,
+  delegate = false,
+  effort: Effort = defaultEffort,
+): Agent {
   model ??= delegate ? MAIN_MODEL : "opus"
   const pending: SDKUserMessage[] = []
   let wake: (() => void) | null = null
@@ -88,6 +101,7 @@ export function startClaude(model?: string, resume?: string, delegate = false): 
       await q.interrupt()
     },
     setModel: (model) => q.setModel(model),
+    setEffort: (effort) => q.applyFlagSettings({ effortLevel: effort }),
     context: () => q.getContextUsage({ detail: "summary" }),
     usage: async () => {
       const u = await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({

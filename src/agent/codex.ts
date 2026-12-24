@@ -4,7 +4,15 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { writeRows } from "../diff"
 import type { Ev, Turn } from "../events"
-import { effort, mainSession, userMcpServers, withCarry, type Agent, type AgentOut } from "./agent"
+import {
+  defaultEffort,
+  mainSession,
+  userMcpServers,
+  withCarry,
+  type Agent,
+  type AgentOut,
+  type Effort,
+} from "./agent"
 import { stopDeepseek } from "./deepseek"
 import { formatTurns } from "./suggest"
 import { jsonSchema, killRunning, runTool } from "./tools"
@@ -183,7 +191,12 @@ function channel<T>() {
 
 // The coding agent on OpenAI, through `codex app-server` and the user's ChatGPT login, with the
 // same tools and prompt as on Claude.
-export function startCodex(model?: string, resume?: string, delegate = false): Agent {
+export function startCodex(
+  model?: string,
+  resume?: string,
+  delegate = false,
+  effort: Effort = defaultEffort,
+): Agent {
   const { tools, prompt } = mainSession(delegate)
   const proc = Bun.spawn([process.execPath, CODEX, "app-server"], {
     stdin: "pipe",
@@ -432,6 +445,9 @@ export function startCodex(model?: string, resume?: string, delegate = false): A
     },
     async setModel(m) {
       model = m
+    },
+    async setEffort(e) {
+      effort = e
     },
     context: async () =>
       usage && model ? { percentage: (usage.tokens / usage.window) * 100, model } : undefined,

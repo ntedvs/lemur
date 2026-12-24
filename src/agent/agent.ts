@@ -12,7 +12,9 @@ import { lemurServer } from "./tools"
 
 export type Provider = "claude" | "openai"
 
-export const effort = "medium"
+export const efforts = ["low", "medium", "high", "xhigh", "max"] as const
+export type Effort = (typeof efforts)[number]
+export const defaultEffort: Effort = "medium"
 
 // What an agent emits, the same for every provider.
 export type AgentOut =
@@ -34,6 +36,8 @@ export type Agent = {
   usage(): Promise<number | undefined>
   // Use another model of the same provider from the next turn on.
   setModel(model: string): Promise<void>
+  // Use another reasoning effort from the next turn on.
+  setEffort(effort: Effort): Promise<void>
 }
 
 // The main session's tools and prompt, the same for every provider. `delegate` adds the tools
@@ -52,10 +56,11 @@ export function startAgent(
   model?: string,
   resume?: string,
   delegate = false,
+  effort: Effort = defaultEffort,
 ): Agent {
   return provider === "openai"
-    ? startCodex(model, resume, delegate)
-    : startClaude(model, resume, delegate)
+    ? startCodex(model, resume, delegate, effort)
+    : startClaude(model, resume, delegate, effort)
 }
 
 // A message for an agent that takes over a conversation from another provider.
@@ -85,13 +90,20 @@ function newer(a: string, b: string) {
 }
 
 // A model by name: a Claude alias ("opus") or id, a Codex model id, or a Codex family ("sol"),
-// which picks its newest model. Undefined when nothing matches.
+// which picks its newest model. A version can follow an alias or family ("opus 5.5", "sol 6.1").
+// Undefined when nothing matches; Claude ids are only checked by the agent's setModel.
 export function resolveModel(name: string): { provider: Provider; model: string } | undefined {
   const n = name.trim().toLowerCase()
   if (CLAUDE_ALIASES.includes(n) || n.startsWith("claude-")) return { provider: "claude", model: n }
   const slugs = codexModels()
   if (slugs.includes(n)) return { provider: "openai", model: n }
-  const family = slugs.filter((s) => s.split("-").includes(n))
+  const [, base, wanted] = n.match(/^([a-z]+)\s+(\d+(?:\.\d+)*)$/) ?? [undefined, n]
+  if (wanted && CLAUDE_ALIASES.includes(base!))
+    return { provider: "claude", model: `claude-${base}-${wanted.replaceAll(".", "-")}` }
+  const family = slugs.filter((s) => {
+    const parts = s.split("-")
+    return parts.includes(base!) && (!wanted || parts.includes(wanted))
+  })
   return family.length ? { provider: "openai", model: family.reduce(newer) } : undefined
 }
 
