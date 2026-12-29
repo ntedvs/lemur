@@ -159,6 +159,7 @@ async function startBackground(command: string) {
   mkdirSync(LOG_DIR, { recursive: true })
   const log = join(LOG_DIR, `${crypto.randomUUID().slice(0, 8)}.log`)
   const proc = Bun.spawn(["bash", "-c", `exec >${shellQuote(log)} 2>&1\n${command}`], {
+    env: process.env,
     stdout: "ignore",
     stderr: "ignore",
     stdin: "ignore",
@@ -197,6 +198,7 @@ const makeBash = (running: Running) =>
     async ({ command, timeout = DEFAULT_TIMEOUT, background }) => {
       if (background) return startBackground(command)
       const proc = Bun.spawn(["bash", "-c", command], {
+        env: process.env,
         stdout: "pipe",
         stderr: "pipe",
         stdin: "ignore",

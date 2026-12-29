@@ -1,7 +1,7 @@
 import { startAgent, withCarry } from "./agent/agent"
 import { onTaskEvent, reportMessage, runningTasks } from "./agent/delegate"
 import { append, type Ev } from "./events"
-import { listSessions, saveSession } from "./session"
+import { listSessions, loadSession, resumeId, saveSession } from "./session"
 
 const args = process.argv.slice(2)
 const next = args[args.indexOf("-x") + 1]
@@ -13,9 +13,12 @@ if (!prompt) {
   process.exit(2)
 }
 
-const prev = args.some((a) => a === "-c" || a === "--continue")
-  ? (await listSessions())[0]
-  : undefined
+const wanted = resumeId(args)
+const prev = wanted
+  ? await loadSession(wanted)
+  : args.some((a) => a === "-c" || a === "--continue")
+    ? (await listSessions())[0]
+    : undefined
 const id = prev?.id ?? crypto.randomUUID()
 let sessionId = prev?.sessionId
 const log: Ev[] = [...(prev?.log ?? []), { k: "user", text: prompt }]

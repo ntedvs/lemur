@@ -14,7 +14,15 @@ import { formatTurns, suggest } from "./agent/suggest"
 import { setAsker } from "./agent/tools"
 import { append, lastReply, turns, type Ev } from "./events"
 import { pickSession } from "./resume"
-import { listSessions, loadReload, RELOAD_CODE, saveReload, saveSession } from "./session"
+import {
+  listSessions,
+  loadReload,
+  loadSession,
+  RELOAD_CODE,
+  resumeId,
+  saveReload,
+  saveSession,
+} from "./session"
 import { formatStatus, modelName, type Status } from "./status"
 import { createTranscript } from "./transcript"
 import { createTui } from "./tui"
@@ -71,7 +79,8 @@ const tui = createTui({
     stopAllTasks()
     await saveSession(session())
     // Full-screen mode took the transcript with it; point at how to get it back.
-    if (sessionId) console.log("Session saved. Resume with: lemur -c")
+    if (sessionId && log.some((ev) => ev.k === "user"))
+      console.log(`Session saved. Resume with: lemur -r ${id.slice(0, 8)}`)
     agent.close()
     process.exit(0)
   },
@@ -84,15 +93,18 @@ const tui = createTui({
 const render = createTranscript(tui, has("-q", "--quiet"))
 
 // A /reload restores its own state; otherwise `-c` continues the latest session in this
-// directory, and `-r` picks one.
+// directory, and `-r` opens the one with the given id or picks one.
 const reloaded = await loadReload()
+const wanted = resumeId(args)
 const prev =
   reloaded ??
-  (has("-c", "--continue")
-    ? (await listSessions())[0]
-    : has("-r", "--resume")
-      ? await pickSession(tui)
-      : undefined)
+  (wanted
+    ? await loadSession(wanted)
+    : has("-c", "--continue")
+      ? (await listSessions())[0]
+      : has("-r", "--resume")
+        ? await pickSession(tui)
+        : undefined)
 const id = prev?.id ?? crypto.randomUUID()
 let sessionId = prev?.sessionId
 let provider: Provider = prev?.provider ?? (has("--openai") ? "openai" : "claude")

@@ -5,18 +5,16 @@ const code = fg(180)
 const heading = (s: string) => bold(fg(75)(s))
 
 function emphasis(s: string) {
-  return (
-    s
-      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => `${underline(t)} ${dim(`(${u})`)}`)
-      // ***x*** / ___x___ first, or the bold rule would take the inner pair and leave stray markers.
-      .replace(/\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*/g, (_, t) => bold(italic(t)))
-      .replace(/(?<!\w)___(?=\S)(.+?)(?<=\S)___(?!\w)/g, (_, t) => bold(italic(t)))
-      .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, (_, t) => bold(t))
-      .replace(/(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)/g, (_, t) => bold(t))
-      .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, (_, t) => strike(t))
-      .replace(/(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])/g, (_, t) => italic(t))
-      .replace(/(?<![\w_])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w_])/g, (_, t) => italic(t))
-  )
+  return s
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => `${underline(t)} ${dim(`(${u})`)}`)
+    // ***x*** / ___x___ first, or the bold rule would take the inner pair and leave stray markers.
+    .replace(/\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*/g, (_, t) => bold(italic(t)))
+    .replace(/(?<!\w)___(?=\S)(.+?)(?<=\S)___(?!\w)/g, (_, t) => bold(italic(t)))
+    .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, (_, t) => bold(t))
+    .replace(/(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)/g, (_, t) => bold(t))
+    .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, (_, t) => strike(t))
+    .replace(/(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])/g, (_, t) => italic(t))
+    .replace(/(?<![\w_])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w_])/g, (_, t) => italic(t))
 }
 
 // Swap code spans for placeholders (wrapped in private-use chars) so their contents aren't
