@@ -44,6 +44,8 @@ let interrupted = false
 // Counts suggestion requests, so one that finishes after the next message is sent is dropped.
 let suggestion = 0
 let working = false
+// Set while a `/compact` runs.
+let compacting = false
 // Delegated tasks' reports waiting for the main session's current turn to end.
 const reports: string[] = []
 
@@ -62,6 +64,7 @@ function submit(text: string, sent: string) {
     return (void switchVersion(text.slice(8)), false)
   if (text === "/effort" || text.startsWith("/effort "))
     return (void switchEffort(text.slice(7)), false)
+  if (text === "/compact" || text.startsWith("/compact ")) return compact(text.slice(8).trim())
   emit({ k: "user", text })
   suggestion++
   setWorking(true)
@@ -133,6 +136,22 @@ function copyReply() {
   const text = lastReply(log)
   if (text) copy(text)
   render({ k: "notice", text: text ? "Copied" : "Nothing to copy" })
+}
+
+// `/compact [focus]`: replace the conversation with a summary now, rather than when the context
+// window fills up. True if it started. Messages sent meanwhile wait for it to finish.
+function compact(focus: string) {
+  const refuse = (text: string) => (render({ k: "notice", text }), false)
+  if (working) return refuse("Wait for the current turn to end before compacting.")
+  if (carry || !log.some((ev) => ev.k === "user")) return refuse("Nothing to compact yet")
+  if (focus && provider === "openai")
+    return refuse("OpenAI doesn't take a focus. Use /compact on its own.")
+  suggestion++
+  working = compacting = true
+  tui.setWorking(true, "Compacting", true)
+  programStatus("working", "Compacting")
+  agent.compact(focus || undefined)
+  return true
 }
 
 // Wake the main session with a finished task's report.
@@ -276,14 +295,21 @@ async function handle(msg: AgentOut) {
     status.model = msg.model
     if (msg.effort !== undefined) status.effort = msg.effort
     showStatus()
-  } else if (msg.t === "ev")
-    emit(msg.ev.k === "error" && interrupted ? { k: "error", subtype: "interrupted" } : msg.ev)
-  else {
+  } else if (msg.t === "compacting") {
+    if (working && !compacting) tui.setWorking(true, msg.on ? "Compacting" : "Working")
+  } else if (msg.t === "ev") {
+    // The interrupted turn around an automatic compaction reports it too.
+    if (msg.ev.k === "compact_failed" && interrupted && !compacting) return
+    const failed = msg.ev.k === "error" || msg.ev.k === "compact_failed"
+    emit(failed && interrupted ? { k: "error", subtype: "interrupted" } : msg.ev)
+    if (msg.ev.k === "compacted") void refreshStatus()
+  } else {
     // A stopped or failed turn hands the queue back to the input instead of sending it.
     if (interrupted || !msg.ok) tui.unqueue()
     const interruptedTurn = interrupted
     interrupted = false
     working = false
+    compacting = false
     let sent = false
     if (reports.length && !interruptedTurn) {
       sendReport(reports.shift()!)

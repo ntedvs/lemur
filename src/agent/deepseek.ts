@@ -3,11 +3,13 @@ import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { z } from "zod"
 import { buildSystemPrompt } from "./agent"
+import { compact, isFull, type Message } from "./compact"
 import { lemurServer } from "./tools"
 import workerPrompt from "./worker.md" with { type: "text" }
 
 const BASE_URL = "https://api.deepseek.com"
 const MODEL = "deepseek-flash"
+const CONTEXT_WINDOW = 1_048_576
 const MAX_STEPS = 100
 
 // From "deepseek_api_key" (or "deepseek") in ~/.config/lemur/config.json, else DEEPSEEK_API_KEY.
@@ -20,22 +22,21 @@ export function deepseekKey(): string | undefined {
   return process.env.DEEPSEEK_API_KEY
 }
 
-type Message = {
-  role: "system" | "user" | "assistant" | "tool"
-  content: string | null
-  reasoning_content?: string
-  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[]
-  tool_call_id?: string
-}
-
 type Reply = {
+  finish_reason: string
   message: Message & {
     annotations?: { url_citation?: { url: string } }[]
     server_tool_calls?: { calls: { sources?: { url: string }[]; page?: { url: string } }[] }[]
   }
 }
 
-async function chat(body: object, signal: AbortSignal): Promise<Reply | string> {
+// A reply and the conversation's size in tokens with it, or an error.
+type ChatResult = (Reply & { tokens: number }) | string
+
+const isOverflow = (r: ChatResult) =>
+  typeof r === "string" && /context (length|window)|too long/i.test(r)
+
+async function chat(body: object, signal: AbortSignal): Promise<ChatResult> {
   const res = await fetch(`${BASE_URL}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${deepseekKey()}` },
@@ -43,8 +44,8 @@ async function chat(body: object, signal: AbortSignal): Promise<Reply | string> 
     signal,
   })
   if (!res.ok) return `DeepSeek API error ${res.status}: ${await res.text()}`
-  const data = (await res.json()) as { choices: Reply[] }
-  return data.choices[0]!
+  const data = (await res.json()) as { choices: Reply[]; usage?: { total_tokens: number } }
+  return { ...data.choices[0]!, tokens: data.usage?.total_tokens ?? 0 }
 }
 
 // DeepSeek's server-side web tools don't fire in a request that also has function tools, so
@@ -102,14 +103,24 @@ async function runAgent({ task, system }: Spec, signal: AbortSignal) {
       parameters: z.toJSONSchema(z.object(t.inputSchema)),
     },
   }))
-  const messages: Message[] = [
+  let messages: Message[] = [
     { role: "system", content: buildSystemPrompt(system ?? workerPrompt) },
     { role: "user", content: task },
   ]
+  const shrink = () =>
+    compact(messages, task, async (messages) => {
+      const r = await chat({ messages, tools }, signal)
+      if (typeof r === "string" || r.finish_reason !== "stop") return
+      return r.message.content?.trim() || undefined
+    })
   signal.addEventListener("abort", lemur.kill)
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
-      const r = await chat({ messages, tools }, signal)
+      let r = await chat({ messages, tools }, signal)
+      if (isOverflow(r)) {
+        messages = await shrink()
+        r = await chat({ messages, tools }, signal)
+      }
       if (typeof r === "string") return r
       const msg = r.message
       messages.push({
@@ -136,6 +147,7 @@ async function runAgent({ task, system }: Spec, signal: AbortSignal) {
         }),
       )
       messages.push(...results)
+      if (isFull(r.tokens, results, CONTEXT_WINDOW)) messages = await shrink()
     }
     return `Stopped after ${MAX_STEPS} steps without a final reply.`
   } finally {

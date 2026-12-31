@@ -21,11 +21,16 @@ export type AgentOut =
   | { t: "session"; id: string }
   | { t: "init"; model: string; effort?: string | null }
   | { t: "ev"; ev: Ev }
+  | { t: "compacting"; on: boolean }
   | { t: "result"; ok: boolean; text?: string; subtype: string }
 
 export type Agent = {
   messages: AsyncIterable<AgentOut>
   send(text: string): void
+  // Replace the conversation so far with a summary, between turns; it ends with a result like a
+  // turn does. Agents also do this on their own when the context window fills up. Only Claude
+  // takes a `focus`, what the summary should keep.
+  compact(focus?: string): void
   close(): void
   // Stop the current turn; it still ends with a result.
   interrupt(): Promise<void>

@@ -19,6 +19,8 @@ function summarize(input: Record<string, unknown>) {
   return s.length > 80 ? s.slice(0, 77) + "..." : s
 }
 
+const tokens = (n: number) => (n < 1000 ? `${n}` : `${Math.round(n / 1000)}k`)
+
 // Draws events as the conversation's output.
 // `quiet` hides thinking and tool calls, leaving only the conversation's messages.
 export function createTranscript(tui: Tui, quiet = false) {
@@ -108,6 +110,15 @@ export function createTranscript(tui: Tui, quiet = false) {
         return block("Reloaded", NOTICE_BG)
       case "notice":
         return block(ev.text, NOTICE_BG)
+      case "compacted": {
+        const sizes =
+          ev.before !== undefined && ev.after !== undefined
+            ? ` ${tokens(ev.before)} to ${tokens(ev.after)} tokens`
+            : ""
+        return block(`Compacted${sizes}`, NOTICE_BG)
+      }
+      case "compact_failed":
+        return block(`Couldn't compact${ev.message ? `: ${ev.message}` : ""}`, NOTICE_BG)
       case "error":
         if (ev.subtype === "interrupted") return block("Interrupted", NOTICE_BG)
         return line(`error: ${ev.subtype}`)

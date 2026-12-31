@@ -50,6 +50,9 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
   // The input box's extras.
   let status = ""
   let working = false
+  let workingLabel = ""
+  // While working, Enter queues messages instead of sending them.
+  let hold = false
   // Suggested next message, shown dimmed while the input is empty; Tab accepts it.
   let suggestion = ""
   // Messages to send once the running turn ends, oldest first; shown dimmed above the input.
@@ -95,7 +98,7 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
   // options and no rule.
   function aboveRows() {
     const w = width()
-    const label = working ? "── Working " : ""
+    const label = working ? `── ${workingLabel} ` : ""
     const rows = partial || !lastBlank ? [""] : []
     for (const q of queue) for (const l of q.text.split("\n")) rows.push(...screenRows(dim(l), w))
     optionAt = []
@@ -333,7 +336,7 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
       if (!editor.text && suggestion) edit(() => editor.replace(suggestion))
       return
     }
-    if (k === QUEUE && working) {
+    if (working && (k === QUEUE || (k === "\r" && hold))) {
       const msg = edit(() => editor.submit())
       if (msg) {
         queue.push(msg)
@@ -471,9 +474,11 @@ export function createTui({ onSubmit, onExit, onInterrupt }: Callbacks) {
       status = text
       render()
     },
-    setWorking(on: boolean) {
-      if (working === on) return
+    setWorking(on: boolean, label = "Working", holdMessages = false) {
+      hold = holdMessages
+      if (working === on && workingLabel === label) return
       working = on
+      workingLabel = label
       render()
     },
     // Take the oldest queued message, if any.

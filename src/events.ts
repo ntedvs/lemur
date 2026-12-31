@@ -16,6 +16,9 @@ export type Ev =
   | { k: "error"; subtype: string }
   | { k: "reloaded" }
   | { k: "notice"; text: string }
+  // The conversation was replaced with a summary; its size in tokens before and after, if known.
+  | { k: "compacted"; before?: number; after?: number }
+  | { k: "compact_failed"; message?: string }
 
 // A finished assistant message's content: its text, and the tools it called. A write call keeps
 // its diff, located in the file while it can still be found there.
@@ -49,6 +52,13 @@ export function toEvents(msg: SDKMessage): Ev[] {
           : [],
     )
     return [{ k: "final", id: msg.message.id, content }]
+  } else if (msg.type === "system" && msg.subtype === "compact_boundary") {
+    const { pre_tokens, post_tokens } = msg.compact_metadata
+    return [{ k: "compacted", before: pre_tokens, after: post_tokens }]
+  } else if (msg.type === "system" && msg.subtype === "status" && msg.compact_result === "failed") {
+    // An automatic compaction that found too little to summarize; the turn goes on without it.
+    if (msg.compact_error === "too_few_groups") return []
+    return [{ k: "compact_failed", message: msg.compact_error }]
   } else if (msg.type === "result" && msg.subtype !== "success")
     return [{ k: "error", subtype: msg.subtype }]
   return []

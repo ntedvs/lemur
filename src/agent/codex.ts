@@ -223,6 +223,8 @@ export function startCodex(
   let threadId = ""
   let turnId: string | undefined
   let usage: { tokens: number; window: number } | undefined
+  // The usage from before the compaction that's running.
+  let beforeCompact: typeof usage
   // The block being streamed: an agent message's text or a reasoning item's thinking.
   let open: { id: string; kind: "text" | "thinking"; streamed: boolean } | undefined
   let reply = ""
@@ -261,6 +263,11 @@ export function startCodex(
     else if (item.type === "mcpToolCall")
       tool(item.id, `mcp__${item.server}__${item.tool}`, item.arguments ?? {})
     else if (item.type === "dynamicToolCall") tool(item.id, item.tool, item.arguments ?? {})
+    else if (item.type === "contextCompaction") {
+      closeBlock()
+      beforeCompact = usage
+      out.push({ t: "compacting", on: true })
+    }
   }
 
   function itemCompleted(item: Json) {
@@ -271,6 +278,10 @@ export function startCodex(
       reply = item.text
     } else if (item.type === "reasoning") {
       if (open?.id === item.id) closeBlock()
+    } else if (item.type === "contextCompaction") {
+      out.push({ t: "compacting", on: false })
+      const after = usage === beforeCompact ? undefined : usage?.tokens
+      emit({ k: "compacted", before: beforeCompact?.tokens, after })
     }
   }
 
@@ -424,13 +435,21 @@ export function startCodex(
     turnId ??= r.turn.id
   }
 
+  function enqueue(fn: () => Promise<void>) {
+    sending = sending
+      .then(fn)
+      .catch((e) => endTurn(false, "error_during_execution", (e as Error).message))
+  }
+
   return {
     messages: out,
-    send(text) {
-      sending = sending
-        .then(() => deliver(text))
-        .catch((e) => endTurn(false, "error_during_execution", (e as Error).message))
-    },
+    send: (text) => enqueue(() => deliver(text)),
+    compact: () =>
+      enqueue(async () => {
+        await ready
+        if (carry) throw new Error("Nothing to compact yet")
+        await request("thread/compact/start", { threadId })
+      }),
     close() {
       closed = true
       killRunning()

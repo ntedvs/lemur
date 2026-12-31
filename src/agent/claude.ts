@@ -22,11 +22,26 @@ export function sdkEnv() {
   return env
 }
 
-async function* toOut(messages: AsyncIterable<SDKMessage>): AsyncGenerator<AgentOut> {
+// `state.manual` is set while a requested compaction runs.
+async function* toOut(
+  messages: AsyncIterable<SDKMessage>,
+  state: { manual: boolean },
+): AsyncGenerator<AgentOut> {
+  let compacting = false
+  // When a requested compaction fails, Claude Code repeats the error as a message of its own.
+  let skipError = false
   for await (const msg of messages) {
     if ("session_id" in msg && msg.session_id) yield { t: "session", id: msg.session_id }
     if (msg.type === "system" && msg.subtype === "init")
       yield { t: "init", model: msg.model, effort: msg.effort }
+    if (msg.type === "system" && msg.subtype === "status") {
+      const on = msg.status === "compacting"
+      if (on !== compacting) yield { t: "compacting", on }
+      compacting = on
+      if (msg.compact_result === "failed") skipError = state.manual
+    }
+    if (msg.type === "result") skipError = state.manual = false
+    if (skipError && msg.type === "assistant" && msg.message.model === "<synthetic>") continue
     for (const ev of toEvents(msg)) yield { t: "ev", ev }
     if (msg.type === "result")
       yield {
@@ -79,16 +94,23 @@ export function startClaude(
     },
   })
 
+  const state = { manual: false }
+  function send(text: string) {
+    pending.push({
+      type: "user",
+      message: { role: "user", content: text },
+      parent_tool_use_id: null,
+    })
+    wake?.()
+    wake = null
+  }
+
   return {
-    messages: toOut(q),
-    send(text) {
-      pending.push({
-        type: "user",
-        message: { role: "user", content: text },
-        parent_tool_use_id: null,
-      })
-      wake?.()
-      wake = null
+    messages: toOut(q, state),
+    send,
+    compact(focus) {
+      state.manual = true
+      send(focus ? `/compact ${focus}` : "/compact")
     },
     close: () => {
       killRunning()
